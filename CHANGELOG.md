@@ -4,6 +4,10 @@ Format [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning [Sem
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-15: **Orca CEO Crew plugin** (`integrations/orca/`): Claude Code as CEO and OpenCode Go workers (`opencode-go/deepseek-v4.1-flash` by default) through Orca's orchestration. Palette commands, `Mod+Alt+C` and a `CEO` status bar item open a Claude Code terminal with an appended CEO prompt; `orca-crew` hands a brief to a supervised worker (`orca orchestration worker-start --agent opencode --model ...`). An `agent.launch.before` hook runs those workers as `build`, because the kit's `ceo` agent cannot run commands and so cannot send `worker_done`. `scripts/test-orca.mjs` (28 checks, Linux CI), ShellCheck on `integrations/orca/bin/*`, [docs/orca.md](docs/orca.md).
+
 ### Changed
 
 - 2026-11-28: **dependency and REA refresh**: `oc-deps update --write --yes` moved 11 pins — obscura 0.2.6 → 0.2.7, uv 0.13.7 → 0.13.10, mempalace 3.11.0 → 3.12.0, semgrep 1.184.0 → 1.187.0, playwright 1.65.0 → 1.65.1, `skills` 1.7.6 → 1.9.1, kubernetes-mcp-server 0.1.2 → 0.1.3, `@playwright/mcp` 0.0.84 → 0.0.86, chrome-devtools-mcp 1.12.0 → 1.14.0, `rea-agents` 6.8.0 → 6.10.1 and `@mobilenext/mobile-mcp` 1.0.16 → 1.0.20. `oc-deps check` then reports 17 packages, 15 up to date, 0 drift and the same 2 intentional pins (pydantic 2.11.10, setuptools 80.10.2, constrained by semgrep-mcp).

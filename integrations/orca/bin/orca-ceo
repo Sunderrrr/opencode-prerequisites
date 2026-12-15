@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Starts Claude Code as CEO: it plans, delegates to OpenCode Go workers
+# (orca orchestration worker-start), then reviews and validates their work.
+#   orca-ceo [claude arguments...]
+# Environment: CREW_MODEL (default opencode-go/deepseek-v4.1-flash), CREW_AGENT (opencode),
+#              CEO_MODEL (empty = Claude default), CREW_MAX (3), CREW_WORKTREE (current).
+set -euo pipefail
+dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
+export CREW_MODEL=${CREW_MODEL:-opencode-go/deepseek-v4.1-flash}
+export CREW_AGENT=${CREW_AGENT:-opencode}
+export CREW_MAX=${CREW_MAX:-3}
+export CREW_WORKTREE=${CREW_WORKTREE:-current}
+CEO_MODEL=${CEO_MODEL:-}
+export PATH="$dir/bin:$PATH"
+
+command -v orca >/dev/null || { echo "orca not found on PATH" >&2; exit 4; }
+command -v claude >/dev/null || { echo "claude not found on PATH" >&2; exit 4; }
+command -v opencode >/dev/null || echo "Warning: opencode not found, workers cannot start." >&2
+
+prompt=$(sed -e "s|{{CREW_MODEL}}|$CREW_MODEL|g" -e "s|{{CREW_AGENT}}|$CREW_AGENT|g" \
+             -e "s|{{CREW_MAX}}|$CREW_MAX|g" "$dir/prompts/ceo.md")
+args=(--append-system-prompt "$prompt")
+[[ -n $CEO_MODEL ]] && args+=(--model "$CEO_MODEL")
+echo "Claude CEO - workers: $CREW_AGENT / $CREW_MODEL (at most $CREW_MAX in parallel)"
+exec claude "${args[@]}" "$@"

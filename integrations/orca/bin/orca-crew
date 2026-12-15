@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Hands one task to an OpenCode Go worker supervised by Orca.
+#   orca-crew "title" "full brief"        (or the brief on stdin: orca-crew "title" -)
+# Prints Orca's JSON receipt (dispatch id, task id, terminal). Run it from an Orca terminal.
+set -euo pipefail
+[[ $# -ge 2 ]] || { echo "usage: orca-crew <title> <brief|->" >&2; exit 2; }
+title=$1; spec=$2
+CREW_MODEL=${CREW_MODEL:-opencode-go/deepseek-v4.1-flash}
+CREW_AGENT=${CREW_AGENT:-opencode}
+CREW_WORKTREE=${CREW_WORKTREE:-current}
+tmp=$(mktemp "${TMPDIR:-/tmp}/orca-crew.XXXXXX")
+marker=
+trap 'rm -f "$tmp" "$marker"' EXIT
+{
+  if [[ $spec == - ]]; then cat; else printf '%s\n' "$spec"; fi
+  printf '\n---\nYou are an executing worker: do the work yourself, do not delegate to other agents.\n'
+  printf 'When done, summarise in a few lines what you changed (files) and what remains uncertain.\n'
+} > "$tmp"
+args=(orchestration worker-start --agent "$CREW_AGENT" --worktree "$CREW_WORKTREE"
+      --task-title "$title" --spec-file "$tmp" --json)
+[[ $CREW_AGENT == opencode* && -n $CREW_MODEL ]] && args+=(--model "$CREW_MODEL")
+# Marker read by the plugin's agent.launch.before hook: the worker runs as an executing agent.
+pending=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending
+mkdir -p "$pending"
+marker="$pending/$(date +%s%N)-$$.json"
+printf '{"worktree":"%s","agent":"%s"}\n' "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" > "$marker"
+orca "${args[@]}"

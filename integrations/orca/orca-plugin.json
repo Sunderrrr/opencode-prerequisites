@@ -1,0 +1,104 @@
+{
+  "manifestVersion": 2,
+  "id": "ceo-crew",
+  "name": "CEO Crew",
+  "version": "0.1.0",
+  "description": "Claude Code as CEO (coordinator) and OpenCode Go agents (DeepSeek by default) as workers, through Orca orchestration.",
+  "engines": {
+    "orca": ">=1.4.257"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/main.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "crew.launchCeo",
+        "title": "CEO Crew: start Claude CEO",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.launchWorker",
+        "title": "CEO Crew: open a standalone OpenCode worker",
+        "when": "workspace"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "crew.launchCeo",
+        "key": "Mod+Alt+C",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "crew",
+        "text": "CEO",
+        "icon": "bot",
+        "tooltip": "Start Claude CEO with OpenCode workers",
+        "command": "crew.launchCeo"
+      }
+    ],
+    "settings": [
+      {
+        "key": "workerModel",
+        "title": "Worker model (OpenCode Go)",
+        "description": "OpenCode model the CEO gives its workers. Full list: `opencode models`.",
+        "type": "string",
+        "default": "opencode-go/deepseek-v4.1-flash",
+        "enum": [
+          "opencode-go/deepseek-v4.1-flash",
+          "opencode-go/deepseek-v4-pro",
+          "opencode-go/kimi-k3.1-pro",
+          "opencode-go/glm-5.4",
+          "opencode-go/qwen4-max",
+          "opencode-go/minimax-m4"
+        ]
+      },
+      {
+        "key": "ceoModel",
+        "title": "Claude CEO model",
+        "description": "Empty = Claude Code default. Examples: opus, sonnet.",
+        "type": "string",
+        "default": "",
+        "placeholder": "opus"
+      },
+      {
+        "key": "maxWorkers",
+        "title": "Parallel workers (max)",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 8
+      },
+      {
+        "key": "workerAgent",
+        "title": "Worker OpenCode agent",
+        "description": "Primary OpenCode agent the workers run as; it must be allowed to run commands. The kit's `ceo` is not.",
+        "type": "string",
+        "default": "build"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ]
+  },
+  "license": "MIT"
+}
