@@ -33,21 +33,32 @@ check("manifest: workerModel accepts Claude models (no enum)", !setting("workerM
 // --- worker (fake host) ---
 const home = path.join(tmp, "home"); fs.mkdirSync(home)
 process.env.HOME = home
-const pending = path.join(home, ".cache", "ceo-crew", "pending")
+const xdgCache = path.join(tmp, "xdg-cache")
+process.env.XDG_CACHE_HOME = xdgCache
+const pending = path.join(xdgCache, "ceo-crew", "pending")
+const legacyPending = path.join(home, ".cache", "ceo-crew", "pending")
 const { default: activate, deactivate } = await import(pathToFileURL(path.join(DIR, m.main)).href)
-const commands = {}; const hooks = {}; const calls = []; let settingsValue = {}
+const commands = {}; const hooks = {}; const calls = []; const logs = []
+let settingsValue = {}
+let settingsThrow = false
+let failTerminalCreate = false
+let readContextValue = { branch: "main", displayName: "proj", terminals: [] }
 const ws = { id: "repo::/p", kind: "worktree", name: "proj", path: "/p", branch: "main", hostId: "local" }
+let workspaceListValue = { workspaces: [{ ...ws, id: "other::/q", name: "other" }, ws], truncated: false }
 const orca = {
   commands: { register: (id, fn) => { commands[id] = fn; return { dispose() { delete commands[id] } } } },
   hooks: { on: (name, fn) => { hooks[name] = fn; return { dispose() { delete hooks[name] } } } },
-  settings: { get: async () => settingsValue },
-  log: () => {},
+  settings: { get: async () => { if (settingsThrow) throw new Error("settings unavailable"); return settingsValue } },
+  log: (message) => { logs.push(String(message)) },
   host: {
     call: async (method, params) => {
       calls.push({ method, params })
-      if (method === "workspace.readContext") return { branch: "main", displayName: "proj", terminals: [] }
-      if (method === "workspace.list") return { workspaces: [{ ...ws, id: "other::/q", name: "other" }, ws], truncated: false }
-      if (method === "terminal.create") return { terminalId: "t1" }
+      if (method === "workspace.readContext") return readContextValue
+      if (method === "workspace.list") return workspaceListValue
+      if (method === "terminal.create") {
+        if (failTerminalCreate) throw new Error("terminal.create failed")
+        return { terminalId: "t1" }
+      }
       if (method === "notifications.show") return { delivered: true }
       throw new Error(`unexpected ${method}`)
     }
@@ -98,9 +109,63 @@ const launch = async (id, settings = {}) => {
   check("launchCeo: follows the agent settings", c.includes("CEO_AGENT='opencode'") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL='sonnet'"), c)
 }
 {
+  const c = await launch("crew.launchCeo", { ceoAgent: "opencode", crewAgent: "opencode", ceoModel: "deepseek-v4-pro", workerModel: "kimi-k3.1-pro" })
+  check("launchCeo: unprefixed OpenCode ids are normalized for OpenCode agents",
+    c.includes("CEO_MODEL='opencode-go/deepseek-v4-pro'") && c.includes("CREW_MODEL='opencode-go/kimi-k3.1-pro'"), c)
+}
+{
+  const c = await launch("crew.launchCeo", { ceoAgent: "claude", crewAgent: "claude", ceoModel: "deepseek-v4-pro", workerModel: "qwen4-max" })
+  check("launchCeo: unprefixed OpenCode ids are dropped for Claude agents",
+    c.includes("CEO_AGENT='claude'") && c.includes("CEO_MODEL=''") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL=''"), c)
+}
+{
   const c = await launch("crew.launchWorker")
-  check("launchWorker: standalone OpenCode with the model as inline config",
-    c.includes("opencode --standalone") && c.includes('"model":"opencode-go/deepseek-v4.1-flash"') && !c.includes("--model"), c)
+  check("launchWorker: standalone OpenCode with model and worker agent as inline config",
+    c.includes("opencode --standalone") && c.includes('"default_agent":"build"') &&
+    c.includes('"model":"opencode-go/deepseek-v4.1-flash"') && !c.includes("--model"), c)
+}
+{
+  const c = await launch("crew.launchWorker", { workerModel: "glm-5.4", workerAgent: "plan" })
+  check("launchWorker: uses workerAgent and normalizes an unprefixed model",
+    c.includes("opencode --standalone") && c.includes('"default_agent":"plan"') &&
+    c.includes('"model":"opencode-go/glm-5.4"'), c)
+}
+// --- focusedWorkspace resolution ---
+{
+  const dup = { ...ws, id: "dup::/r", name: "proj", branch: "main", path: "/r" }
+  workspaceListValue = { workspaces: [dup, ws], truncated: true }
+  readContextValue = { id: ws.id, displayName: "proj", branch: "main", path: dup.path, terminals: [] }
+  settingsValue = {}; calls.length = 0
+  await commands["crew.launchCeo"]()
+  const c = calls.find((x) => x.method === "terminal.create")
+  check("focusedWorkspace: ctx.id wins over duplicate names (even in a truncated list)",
+    c?.params?.workspaceId === ws.id, JSON.stringify(c?.params))
+
+  readContextValue = { workspaceId: ws.id, displayName: "proj", branch: "main", path: dup.path, terminals: [] }
+  calls.length = 0
+  await commands["crew.launchCeo"]()
+  const c2 = calls.find((x) => x.method === "terminal.create")
+  check("focusedWorkspace: ctx.workspaceId is used when ctx.id is absent",
+    c2?.params?.workspaceId === ws.id, JSON.stringify(c2?.params))
+
+  readContextValue = { displayName: "proj", branch: "main", path: ws.path, terminals: [] }
+  calls.length = 0
+  await commands["crew.launchCeo"]()
+  const c3 = calls.find((x) => x.method === "terminal.create")
+  check("focusedWorkspace: ctx.path wins over duplicate names when no id is given",
+    c3?.params?.workspaceId === ws.id, JSON.stringify(c3?.params))
+
+  workspaceListValue = { workspaces: [dup], truncated: true }
+  readContextValue = { displayName: "missing", branch: "main", terminals: [] }
+  calls.length = 0
+  let err = null
+  try { await commands["crew.launchCeo"]() } catch (e) { err = e }
+  check("focusedWorkspace: a truncated workspace list without a match throws a clear error",
+    /truncated/i.test(err?.message || "") && !calls.some((x) => x.method === "terminal.create"), err?.message)
+
+  workspaceListValue = { workspaces: [{ ...ws, id: "other::/q", name: "other" }, ws], truncated: false }
+  readContextValue = { branch: "main", displayName: "proj", terminals: [] }
+  settingsValue = {}
 }
 
 const hook = hooks["agent.launch.before"]
@@ -117,6 +182,15 @@ const mark = (name, data, ageMs = 0) => {
   check("hook: no marker leaves the launch unchanged", out === NEXT && passed === undefined)
 }
 {
+  fs.mkdirSync(legacyPending, { recursive: true })
+  const decoy = path.join(legacyPending, "decoy.json")
+  fs.writeFileSync(decoy, JSON.stringify({ worktree: `id:${ws.id}`, agent: "build" }))
+  const { out, passed } = await run(ev("opencode"))
+  check("hook: pending markers are read from XDG_CACHE_HOME, not ~/.cache",
+    out === NEXT && passed === undefined && fs.existsSync(decoy))
+  fs.rmSync(legacyPending, { recursive: true, force: true })
+}
+{
   const f = mark("1.json", { worktree: "id:repo::/p", agent: "build" })
   const { out, passed } = await run(ev("claude"))
   check("hook: another agent is untouched and keeps the marker", out === NEXT && passed === undefined && fs.existsSync(f))
@@ -126,15 +200,64 @@ const mark = (name, data, ageMs = 0) => {
   check("hook: marker consumed", !fs.existsSync(f))
 }
 {
+  const f = mark("merge.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const { out, passed } = await run({
+    ...ev("opencode"),
+    env: { A: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify({ theme: "dark", default_agent: "ceo", model: "opencode-go/x" }) }
+  })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: merges default_agent into existing OPENCODE_CONFIG_CONTENT and keeps other env",
+    out === NEXT && cfg.default_agent === "build" && cfg.theme === "dark" && cfg.model === "opencode-go/x" &&
+    passed.env.A === "1" && !fs.existsSync(f), JSON.stringify(passed))
+}
+{
+  mark("bad.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const { passed } = await run({ ...ev("opencode"), env: { OPENCODE_CONFIG_CONTENT: "{not json" } })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: invalid OPENCODE_CONFIG_CONTENT falls back to default_agent only",
+    cfg.default_agent === "build" && Object.keys(cfg).length === 1, JSON.stringify(cfg))
+}
+{
+  mark("arr.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const { passed } = await run({ ...ev("opencode"), env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(["x"]) } })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: array OPENCODE_CONFIG_CONTENT falls back to default_agent only",
+    cfg.default_agent === "build" && !Array.isArray(cfg) && Object.keys(cfg).length === 1, JSON.stringify(cfg))
+}
+{
   const f = mark("2.json", { worktree: "id:elsewhere::/x", agent: "build" })
   const { passed } = await run(ev("opencode"))
   check("hook: marker for another workspace is not used", passed === undefined && fs.existsSync(f))
   fs.unlinkSync(f)
 }
 {
-  const f = mark("3.json", { worktree: "current", agent: "build" }, 10 * 60_000)
+  const f = mark("legacy.json", { worktree: "current", agent: "build" })
+  const { out, passed } = await run(ev("opencode"))
+  check("hook: a non-id legacy marker is not consumed", out === NEXT && passed === undefined && fs.existsSync(f), JSON.stringify(passed))
+  fs.unlinkSync(f)
+}
+{
+  const f = mark("3.json", { worktree: `id:${ws.id}`, agent: "build" }, 10 * 60_000)
   const { passed } = await run(ev("opencode"))
   check("hook: stale marker ignored and removed", passed === undefined && !fs.existsSync(f))
+}
+{
+  settingsThrow = true
+  const f = mark("4.json", { worktree: `id:${ws.id}` })
+  const { out, passed } = await run(ev("opencode"))
+  settingsThrow = false
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: settings.get failure still applies the worker agent (build), not ceo",
+    out === NEXT && cfg.default_agent === "build" && !fs.existsSync(f), JSON.stringify(passed))
+}
+{
+  settingsValue = { ceoAgent: "opencode" }
+  const f = mark("5.json", { worktree: `id:${ws.id}` })
+  const { out, passed } = await run(ev("opencode"))
+  settingsValue = {}
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: settings without workerAgent still applies build",
+    out === NEXT && cfg.default_agent === "build" && !fs.existsSync(f), JSON.stringify(passed))
 }
 // --- Claude worker: Bypass Permissions consent ---
 {
@@ -147,8 +270,20 @@ const mark = (name, data, ageMs = 0) => {
   r = await run(cev)
   check("consent: an OpenCode marker is not used for Claude", r.out === NEXT && calls.length === 0)
   fs.rmSync(pending, { recursive: true, force: true })
-  mark("c1.json", { kind: "claude", worktree: `id:${ws.id}` })
+  mark("c0b.json", { kind: "claude", worktree: `id:${ws.id}` })
+  failTerminalCreate = true
+  calls.length = 0
   r = await run(cev)
+  failTerminalCreate = false
+  check("consent: terminal.create failure is logged, still refuses the launch and never falls through",
+    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) && r.passed === undefined &&
+    calls.some((c) => c.method === "terminal.create") && logs.some((l) => /consent prompt failed/i.test(l)),
+    JSON.stringify({ out: r.out, logs }))
+  mark("c1.json", { kind: "claude", worktree: `id:${ws.id}` })
+  calls.length = 0
+  r = await run(cev)
+  check("consent: retry right after a failed consent terminal opens a terminal (no cooldown)",
+    calls.some((c) => c.method === "terminal.create"), JSON.stringify(calls.map((c) => c.method)))
   check("consent: no consent yet, the launch is refused with a clear reason", typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny), JSON.stringify(r.out))
   const t = calls.find((c) => c.method === "terminal.create")
   check("consent: opens a \"Claude consent\" terminal with the launch's config dir",
@@ -183,13 +318,20 @@ const log = path.join(tmp, "orca.log")
 fs.writeFileSync(path.join(fakeBin, "orca"), `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "${log}"
 spec=""; prev=""; for a in "$@"; do [ "$prev" = --spec-file ] && spec=$a; prev=$a; done
-cp "$spec" "${log}.spec"; ls "$HOME/.cache/ceo-crew/pending" > "${log}.pending"; cat "$HOME/.cache/ceo-crew/pending"/*.json > "${log}.marker" 2>/dev/null || true
+cp "$spec" "${log}.spec"; pending="\${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending"; ls "$pending" > "${log}.pending"; cat "$pending"/*.json > "${log}.marker" 2>/dev/null || true
 echo '{"ok":true}'
 `, { mode: 0o755 })
-fs.writeFileSync(path.join(fakeBin, "claude"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${log}.claude"\n`, { mode: 0o755 })
-fs.writeFileSync(path.join(fakeBin, "opencode"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${log}.opencode"\nprintf '%s' "$OPENCODE_CONFIG_CONTENT" > "${log}.occfg"\n`, { mode: 0o755 })
-const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, XDG_CACHE_HOME: "" }
+fs.writeFileSync(path.join(fakeBin, "claude"), `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${log}.claude"
+printf '%s' "\${CREW_WORKTREE:-}" > "${log}.worktree"
+`, { mode: 0o755 })
+fs.writeFileSync(path.join(fakeBin, "opencode"), `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${log}.opencode"
+printf '%s' "$OPENCODE_CONFIG_CONTENT" > "${log}.occfg"
+`, { mode: 0o755 })
+const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, ORCA_WORKSPACE_ID: "ws-1", ORCA_WORKTREE_ID: "wt-legacy" }
 delete env.XDG_CACHE_HOME
+const scriptPending = path.join(home, ".cache", "ceo-crew", "pending")
 const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { env, input, encoding: "utf8" })
 
 {
@@ -201,12 +343,16 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   const args = fs.readFileSync(log, "utf8").split("\n")
   const at = (flag) => args[args.indexOf(flag) + 1]
   check("orca-crew: exits 0 and prints the receipt", r.status === 0 && r.stdout.includes('"ok":true'), r.stderr)
-  check("orca-crew: worker-start with opencode, model and current worktree",
+  check("orca-crew: worker-start with opencode, model and workspace id worktree",
     args[0] === "orchestration" && args[1] === "worker-start" && at("--agent") === "opencode" &&
-    at("--model") === "opencode-go/deepseek-v4.1-flash" && at("--worktree") === "current" && at("--task-title") === "Fix X")
+    at("--model") === "opencode-go/deepseek-v4.1-flash" && at("--worktree") === "id:ws-1" && at("--task-title") === "Fix X")
   const spec = fs.readFileSync(`${log}.spec`, "utf8")
   check("orca-crew: brief from stdin plus the worker footer", spec.startsWith("Do the thing") && spec.includes("do not delegate"))
-  check("orca-crew: marker present during the start, removed after", fs.readFileSync(`${log}.pending`, "utf8").trim().endsWith(".json") && fs.readdirSync(pending).length === 0)
+  const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: opencode marker is bound to id:workspace and the worker agent",
+    marker.kind === "opencode" && marker.worktree === "id:ws-1" && marker.agent === "build", JSON.stringify(marker))
+  check("orca-crew: marker present during the start, removed after",
+    fs.readFileSync(`${log}.pending`, "utf8").trim().endsWith(".json") && fs.readdirSync(scriptPending).length === 0)
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude" }, encoding: "utf8" })
@@ -219,7 +365,8 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   const at = (flag) => args[args.indexOf(flag) + 1]
   check("orca-crew: Claude worker gets --agent claude --model haiku", r.status === 0 && at("--agent") === "claude" && at("--model") === "haiku", args.join(" "))
   const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
-  check("orca-crew: Claude worker writes a consent-check marker", marker.kind === "claude" && marker.worktree === "current" && fs.readdirSync(pending).length === 0, JSON.stringify(marker))
+  check("orca-crew: Claude worker writes a consent-check marker bound to the workspace id",
+    marker.kind === "claude" && marker.worktree === "id:ws-1" && fs.readdirSync(scriptPending).length === 0, JSON.stringify(marker))
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "opencode-go/glm-5.4" }, encoding: "utf8" })
@@ -227,9 +374,48 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-crew: OpenCode model dropped for a Claude worker", r.status === 0 && !args.includes("--model"))
 }
 {
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "deepseek-v4-pro" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: unprefixed OpenCode model dropped for a Claude worker", r.status === 0 && !args.includes("--model"))
+}
+{
+  let ok = true; let detail = ""
+  for (const model of ["deepseek-v4-pro", "kimi-k3.1-pro", "glm-5.4", "qwen4-max"]) {
+    const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_MODEL: model }, encoding: "utf8" })
+    const args = fs.readFileSync(log, "utf8").split("\n")
+    const got = args[args.indexOf("--model") + 1]
+    if (r.status !== 0 || got !== `opencode-go/${model}`) { ok = false; detail = `${model} -> ${got} (${r.stderr})` }
+  }
+  check("orca-crew: unprefixed DeepSeek/Kimi/GLM/Qwen ids are normalized to opencode-go/<id>", ok, detail)
+}
+{
   const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_MODEL: "sonnet" }, encoding: "utf8" })
   const args = fs.readFileSync(log, "utf8").split("\n")
   check("orca-crew: Claude model replaced by the OpenCode default for an OpenCode worker", r.status === 0 && args[args.indexOf("--model") + 1] === "opencode-go/deepseek-v4.1-flash")
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_WORKTREE: "current" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  const at = (flag) => args[args.indexOf(flag) + 1]
+  const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: CREW_WORKTREE=current derives id: from ORCA_WORKSPACE_ID",
+    r.status === 0 && at("--worktree") === "id:ws-1" && marker.worktree === "id:ws-1", JSON.stringify(marker))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_WORKTREE: "id:explicit" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  const at = (flag) => args[args.indexOf(flag) + 1]
+  const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: explicit id: worktree is kept",
+    r.status === 0 && at("--worktree") === "id:explicit" && marker.worktree === "id:explicit", JSON.stringify(marker))
+}
+{
+  const envNoWs = { ...env }; delete envNoWs.ORCA_WORKSPACE_ID
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...envNoWs, CREW_WORKTREE: "current" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  const at = (flag) => args[args.indexOf(flag) + 1]
+  check("orca-crew: derives id: from ORCA_WORKTREE_ID when ORCA_WORKSPACE_ID is absent",
+    r.status === 0 && at("--worktree") === "id:wt-legacy", args.join(" "))
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), ["--resume"], { env: { ...env, CEO_MODEL: "opus", CREW_MAX: "5" }, encoding: "utf8" })
@@ -238,11 +424,15 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-ceo: placeholders substituted", !args.includes("{{") && args.includes("opencode-go/deepseek-v4.1-flash") && args.includes("At most **5**"))
   check("orca-ceo: --model and extra arguments passed", args.includes("\n--model\nopus\n") && args.trimEnd().endsWith("--resume"))
   check("orca-ceo: Claude CEO prompt names OpenCode workers and kit roles", args.includes("You are the CEO (Claude Code, model opus)") && args.includes("OpenCode (executing agent build") && args.includes("`qa`"))
+  check("orca-ceo: derives CREW_WORKTREE id: from ORCA_WORKSPACE_ID", fs.readFileSync(`${log}.worktree`, "utf8") === "id:ws-1")
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "sonnet" }, encoding: "utf8" })
   const args = fs.readFileSync(`${log}.claude`, "utf8")
-  check("orca-ceo: Claude → Claude prompt", r.status === 0 && args.includes("**Claude Code on the sonnet model**") && args.includes("--agent claude --model sonnet") && !args.includes("`qa`") && !args.includes("{{"), args.slice(0, 600))
+  check("orca-ceo: Claude → Claude prompt",
+    r.status === 0 && args.includes("**Claude Code on the sonnet model**") && args.includes("orca-crew") &&
+    !args.includes("--agent") && !args.includes("--retry-of") && !args.includes("worker-start") &&
+    !args.includes("`qa`") && !args.includes("{{"), args.slice(0, 600))
 }
 {
   fs.rmSync(`${log}.claude`, { force: true })
@@ -254,19 +444,51 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-ceo (OpenCode CEO): inline crew-ceo primary agent is the default", cfg.default_agent === "crew-ceo" && a.mode === "primary")
   check("orca-ceo (OpenCode CEO): crew-ceo may run commands", a.permission?.bash === "allow")
   check("orca-ceo (OpenCode CEO): Claude model replaced by deepseek-v4-pro", a.model === "opencode-go/deepseek-v4-pro")
-  check("orca-ceo (OpenCode CEO): neutral prompt naming Claude Code workers", a.prompt?.includes("You are the CEO (OpenCode, model opencode-go/deepseek-v4-pro)") && a.prompt.includes("**Claude Code**") && a.prompt.includes("--agent claude\n") && !a.prompt.includes("{{"), a.prompt?.slice(0, 500))
+  check("orca-ceo (OpenCode CEO): neutral prompt naming Claude Code workers",
+    a.prompt?.includes("You are the CEO (OpenCode, model opencode-go/deepseek-v4-pro)") &&
+    a.prompt.includes("**Claude Code**") && a.prompt.includes("orca-crew") &&
+    !a.prompt.includes("--agent") && !a.prompt.includes("--retry-of") && !a.prompt.includes("{{"), a.prompt?.slice(0, 500))
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "opencode-go/kimi-k3.1-pro", CREW_MODEL: "haiku" }, encoding: "utf8" })
   const a = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8")).agent["crew-ceo"]
   check("orca-ceo (DeepSeek → DeepSeek): OpenCode CEO model kept, Claude worker model replaced",
-    r.status === 0 && a.model === "opencode-go/kimi-k3.1-pro" && a.prompt.includes("--agent opencode --model opencode-go/deepseek-v4.1-flash"))
+    r.status === 0 && a.model === "opencode-go/kimi-k3.1-pro" &&
+    a.prompt.includes("on the opencode-go/deepseek-v4.1-flash model") &&
+    !a.prompt.includes("haiku") && !a.prompt.includes("Raw equivalent"), a.prompt?.slice(0, 500))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "deepseek-v4-pro", CREW_AGENT: "opencode", CREW_MODEL: "kimi-k3.1-pro" }, encoding: "utf8" })
+  const a = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8")).agent["crew-ceo"]
+  check("orca-ceo: unprefixed OpenCode CEO/worker models are normalized for OpenCode",
+    r.status === 0 && a.model === "opencode-go/deepseek-v4-pro" &&
+    a.prompt.includes("on the opencode-go/kimi-k3.1-pro model"), a.model)
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "claude", CEO_MODEL: "deepseek-v4-pro", CREW_AGENT: "claude", CREW_MODEL: "qwen4-max" }, encoding: "utf8" })
+  const args = fs.readFileSync(`${log}.claude`, "utf8")
+  check("orca-ceo: unprefixed OpenCode ids are dropped for Claude agents",
+    r.status === 0 && !args.includes("--model") && !args.includes("deepseek") && !args.includes("qwen4-max"), args.slice(0, 500))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_WORKTREE: "id:explicit" }, encoding: "utf8" })
+  check("orca-ceo: keeps an explicit id: CREW_WORKTREE",
+    r.status === 0 && fs.readFileSync(`${log}.worktree`, "utf8") === "id:explicit")
+}
+{
+  const envNoWs = { ...env }; delete envNoWs.ORCA_WORKSPACE_ID
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...envNoWs, CREW_WORKTREE: "current" }, encoding: "utf8" })
+  check("orca-ceo: derives id: from ORCA_WORKTREE_ID when ORCA_WORKSPACE_ID is absent",
+    r.status === 0 && fs.readFileSync(`${log}.worktree`, "utf8") === "id:wt-legacy")
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "codex" }, encoding: "utf8" })
   check("orca-ceo: unknown CEO_AGENT exits 2", r.status === 2)
   const p = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_PRINT_PROMPT: "1", CREW_AGENT: "claude" }, encoding: "utf8" })
   check("orca-ceo: CREW_PRINT_PROMPT prints the prompt only", p.status === 0 && p.stdout.startsWith("# Role: CEO") && p.stdout.includes("Claude Code"))
+  check("orca-ceo: CEO prompt delegates starts and retries only through orca-crew",
+    p.stdout.includes("orca-crew") && /corrected brief/.test(p.stdout) && /new\s+title/.test(p.stdout) &&
+    !p.stdout.includes("Raw equivalent") && !p.stdout.includes("--retry-of") && !p.stdout.includes("worker-start"), p.stdout)
 }
 
 fs.rmSync(tmp, { recursive: true, force: true })

@@ -99,7 +99,7 @@
       {
         "key": "ceoModel",
         "title": "CEO model",
-        "description": "Claude: opus, sonnet, claude-opus-5-5... (empty = Claude Code default). OpenCode: an OpenCode Go model (empty = opencode-go/deepseek-v4-pro).",
+        "description": "Claude: opus, sonnet, claude-opus-5-5... (empty = Claude Code default). OpenCode: an OpenCode Go model (empty = opencode-go/deepseek-v4-pro); bare deepseek/kimi/glm/qwen ids get the opencode-go/ prefix.",
         "type": "string",
         "default": "",
         "placeholder": "opus"
@@ -107,7 +107,7 @@
       {
         "key": "workerModel",
         "title": "Worker model",
-        "description": "OpenCode: an OpenCode Go model (opencode-go/deepseek-v4.1-flash, deepseek-v4-pro, kimi-k3.1-pro, glm-5.4, qwen4-max...; `opencode models`). Claude: sonnet, haiku, opus or empty (default). A model that does not fit the chosen agent is replaced by that agent's default.",
+        "description": "OpenCode: an OpenCode Go model (opencode-go/deepseek-v4.1-flash, deepseek-v4-pro, kimi-k3.1-pro, glm-5.4, qwen4-max...; `opencode models`); bare deepseek*, kimi*, glm*, qwen* ids are normalized to opencode-go/<id>. Claude: sonnet, haiku, opus or empty (default). OpenCode ids are never passed to Claude; a model that does not fit the chosen agent is replaced by that agent's default.",
         "type": "string",
         "default": "opencode-go/deepseek-v4.1-flash",
         "placeholder": "opencode-go/deepseek-v4.1-flash"

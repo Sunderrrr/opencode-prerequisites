@@ -1,19 +1,47 @@
 #!/usr/bin/env bash
 # Hands one task to a worker (OpenCode or Claude Code) supervised by Orca.
 #   orca-crew "title" "full brief"        (or the brief on stdin: orca-crew "title" -)
-# Variables: CREW_AGENT (opencode | claude), CREW_MODEL (OpenCode Go or Claude model; empty =
-#   default), CREW_WORKER_AGENT (executing OpenCode agent, build), CREW_WORKTREE (current).
+# Variables: CREW_AGENT (opencode | claude), CREW_MODEL (OpenCode Go or Claude model; unprefixed
+#   deepseek*/kimi*/glm*/qwen* -> opencode-go/<id>; empty = default), CREW_WORKER_AGENT
+#   (executing OpenCode agent, build), CREW_WORKTREE (empty/current derives id:<workspace> from
+#   ORCA_WORKSPACE_ID or ORCA_WORKTREE_ID; an explicit value such as id:... is kept).
 # Prints Orca's JSON receipt (dispatch id, task id, terminal). Run it from an Orca terminal.
 set -euo pipefail
 [[ $# -ge 2 ]] || { echo "usage: orca-crew <title> <brief|->" >&2; exit 2; }
 title=$1; spec=$2
 CREW_AGENT=${CREW_AGENT:-opencode}
-CREW_WORKTREE=${CREW_WORKTREE:-current}
 CREW_MODEL=${CREW_MODEL:-}
+CREW_WORKTREE=${CREW_WORKTREE:-}
+
+is_oc_model() {
+  local m=${1:-}
+  [[ -n $m ]] || return 1
+  [[ $m == */* ]] && return 0
+  case $m in deepseek*|kimi*|glm*|qwen*) return 0 ;; esac
+  return 1
+}
+
+normalize_oc_model() {
+  local m=${1:-}
+  if [[ -n $m && $m != */* ]]; then
+    case $m in deepseek*|kimi*|glm*|qwen*) m=opencode-go/$m ;; esac
+  fi
+  printf '%s' "$m"
+}
+
 if [[ $CREW_AGENT == opencode* ]]; then
-  [[ $CREW_MODEL == */* ]] || CREW_MODEL=opencode-go/deepseek-v4.1-flash
-elif [[ $CREW_MODEL == */* ]]; then
+  if is_oc_model "$CREW_MODEL"; then CREW_MODEL=$(normalize_oc_model "$CREW_MODEL"); else CREW_MODEL=opencode-go/deepseek-v4.1-flash; fi
+elif is_oc_model "$CREW_MODEL"; then
   CREW_MODEL=   # an OpenCode Go id means nothing to Claude: keep its default
+fi
+if [[ -z $CREW_WORKTREE || $CREW_WORKTREE == current ]]; then
+  if [[ -n ${ORCA_WORKSPACE_ID:-} ]]; then
+    CREW_WORKTREE=id:$ORCA_WORKSPACE_ID
+  elif [[ -n ${ORCA_WORKTREE_ID:-} ]]; then
+    CREW_WORKTREE=id:$ORCA_WORKTREE_ID
+  else
+    CREW_WORKTREE=current
+  fi
 fi
 tmp=$(mktemp "${TMPDIR:-/tmp}/orca-crew.XXXXXX")
 marker=
@@ -27,7 +55,8 @@ args=(orchestration worker-start --agent "$CREW_AGENT" --worktree "$CREW_WORKTRE
       --task-title "$title" --spec-file "$tmp" --json)
 [[ -n $CREW_MODEL ]] && args+=(--model "$CREW_MODEL")
 # Marker read by the plugin's agent.launch.before hook: an executing agent for an OpenCode
-# worker, or the Claude Code Bypass Permissions consent check for a Claude worker.
+# worker, or the Claude Code Bypass Permissions consent check for a Claude worker. The worktree
+# is the workspace id marker (id:<workspaceId>) the hook requires.
 pending=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending
 mkdir -p "$pending"
 marker="$pending/$(date +%s%N)-$$.json"
