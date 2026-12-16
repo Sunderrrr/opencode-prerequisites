@@ -47,6 +47,8 @@ commands in them, read its own settings, and the `agent.launch.before` hook.
   `CEO_AGENT=opencode CREW_AGENT=claude orca-ceo`.
 - The CEO delegates with `orca-crew "<title>" "<brief>"` (or `-` to read the brief on stdin),
   waits with `orca orchestration check --wait`, reads with `orca orchestration worker-read`.
+  Every start and retry goes through `orca-crew` (a retry is a corrected brief with a new title);
+  the CEO prompt never tells it to call `orca orchestration worker-start` directly.
 
 Settings (Orca > Settings > Plugins > CEO Crew), or environment variables for the scripts:
 
@@ -58,11 +60,13 @@ Settings (Orca > Settings > Plugins > CEO Crew), or environment variables for th
 | Worker model | `CREW_MODEL` | `opencode-go/deepseek-v4.1-flash`, or Claude Code default |
 | Parallel workers | `CREW_MAX` | `3` |
 | Worker OpenCode agent | `CREW_WORKER_AGENT` | `build` |
-| - | `CREW_WORKTREE` | `current` (the plugin passes the exact workspace id) |
+| - | `CREW_WORKTREE` | `id:<workspace>` from `ORCA_WORKSPACE_ID` (or `ORCA_WORKTREE_ID`); `current` if neither is set. The plugin passes `id:<workspaceId>` |
 
 Models: OpenCode Go ids contain a `/` (`opencode-go/...`), Claude ids do not (`opus`, `sonnet`,
-`haiku`, `claude-opus-5-5`). A model that does not fit the chosen agent is replaced by that
-agent's default, so switching agents never sends `--model sonnet` to OpenCode.
+`haiku`, `claude-opus-5-5`). Bare `deepseek*`, `kimi*`, `glm*` and `qwen*` ids are normalized to
+`opencode-go/<id>`. OpenCode ids are never passed to Claude: a model that does not fit the chosen
+agent is replaced by that agent's default, so switching agents never sends `--model sonnet` to
+OpenCode or an OpenCode id to Claude.
 
 ## OpenCode as CEO
 
@@ -93,14 +97,16 @@ Orca starts Claude workers with `--dangerously-skip-permissions` when its new-ag
 so. Claude Code then shows a one-time "Bypass Permissions mode" warning, and without it Orca fails
 the start with `agent_readiness: Agent startup blocked: agent-startup-menu-prompt`. The plugin
 handles that first time for the CEO's Claude workers (`orca-crew` writes a `"kind":"claude"`
-marker):
+marker bound to the workspace id, `"worktree":"id:<workspaceId>"`):
 
 1. The `agent.launch.before` hook checks the launch's Claude config dir (`CLAUDE_CONFIG_DIR`, else
    `~/.claude`) for the consent: `skipDangerousModePermissionPrompt` in `settings.json`, or
    `bypassPermissionsModeAccepted` in `.claude.json` (`~/.claude.json` for the default dir).
 2. Without it, the hook refuses that launch with "Claude consent needed", opens an Orca terminal
    titled "Claude consent" running `claude --dangerously-skip-permissions` with the same config dir,
-   and shows a desktop notification. At most one terminal every 2 minutes.
+   and shows a desktop notification. At most one terminal every 2 minutes, counted only once the
+   consent terminal was actually created: if opening it fails, the launch is still refused and an
+   immediate retry tries again.
 3. The user chooses "Yes, I accept" there and types `/exit`; the CEO prompt tells the CEO to wait for
    the user's confirmation and run `orca-crew` again. Later launches pass straight through.
 
@@ -110,10 +116,16 @@ The plugin never answers the warning itself. Claude sessions you start yourself 
 
 The kit's default primary agent is `ceo`, which has `bash: deny`. A worker started as `ceo`
 cannot run commands, so it cannot send `worker_done` and Orca reports "Worker stopped without
-reporting". `orca-crew` drops a marker in `~/.cache/ceo-crew/pending/` right before
-`worker-start`; the hook consumes it (same workspace, under 3 minutes old) and adds
-`OPENCODE_CONFIG_CONTENT={"default_agent":"build"}` to that launch only. OpenCode launches you
-start yourself keep the `ceo` default.
+reporting". `orca-crew` drops a marker in `${XDG_CACHE_HOME:-~/.cache}/ceo-crew/pending/` right
+before `worker-start`, bound to the workspace id (`"worktree":"id:<workspaceId>"`). `orca-ceo`
+and `orca-crew` derive that id from `ORCA_WORKSPACE_ID` (or `ORCA_WORKTREE_ID`) when
+`CREW_WORKTREE` is unset or `current`, and keep an explicit value. The hook consumes a marker
+only when its `worktree` is exactly `id:<event workspaceId>` and it is under 3 minutes old;
+non-id legacy markers are never consumed. It merges `default_agent` into any existing
+`OPENCODE_CONFIG_CONTENT` (invalid JSON or an array falls back to `{"default_agent":...}`) and
+keeps the other env vars. If reading settings fails or lacks `workerAgent`, it falls back to
+`build`, never `ceo`. OpenCode launches you start yourself keep their default, and
+`crew.launchWorker` passes both the model and `default_agent` inline with `opencode --standalone`.
 
 Orca starts OpenCode with `--standalone`, so the worker gets its own server and sees the
 terminal's environment. Through the shared background service (`opencode` without
@@ -123,9 +135,10 @@ reach the wrong mailbox.
 
 ## Verification
 
-- `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations)
-  and hook with a fake host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode`
-  (62 checks, no Orca needed).
+- `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations),
+  hook (workspace binding, config merge, settings and consent failures, XDG cache) with a fake
+  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (90 checks, no Orca
+  needed).
 - Checked by hand on Orca 1.4.258 / OpenCode 2.2.7 (Linux), brief "run `uname -r`, change no file":
   - Claude → DeepSeek: a Claude Code CEO (haiku, `-p`) started the worker with `orca-crew`, the
     worker ran as `build` on DeepSeek V4.1 Flash and the CEO read its `worker_done`.

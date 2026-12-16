@@ -12,8 +12,17 @@ const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 const DEFAULT_OC_CEO = 'opencode-go/deepseek-v4-pro'
 const DEFAULT_OC_WORKER = 'opencode-go/deepseek-v4.1-flash'
 // OpenCode Go models are provider/model; Claude models (opus, sonnet, claude-opus-5-5...)
-// have no "/".
-const isOcModel = (m) => String(m || '').includes('/')
+// have no "/". Bare DeepSeek/Kimi/GLM/Qwen ids are OpenCode Go too and get the provider prefix.
+const OC_FAMILY = /^(?:deepseek|kimi|glm|qwen)/i
+const isOcModel = (m) => {
+  const v = String(m || '').trim()
+  return v.includes('/') || OC_FAMILY.test(v)
+}
+const normalizeOcModel = (m) => {
+  const v = String(m || '').trim()
+  if (!v || v.includes('/') || !OC_FAMILY.test(v)) return v
+  return `opencode-go/${v}`
+}
 const agentName = (a) => (a === 'opencode' ? 'OpenCode' : 'Claude')
 
 let disposables = []
@@ -21,7 +30,8 @@ let disposables = []
 // orca-crew drops a marker right before `worker-start`; the hook consumes it so that only the
 // CEO's worker launches are touched, never the agents you start yourself.
 // `kind`: opencode (default, older markers) or claude.
-const pendingDir = join(homedir(), '.cache', 'ceo-crew', 'pending')
+const cacheRoot = process.env.XDG_CACHE_HOME || join(homedir(), '.cache')
+const pendingDir = join(cacheRoot, 'ceo-crew', 'pending')
 const MAX_AGE_MS = 180_000
 
 async function takePending(workspaceId, kind = 'opencode') {
@@ -35,7 +45,9 @@ async function takePending(workspaceId, kind = 'opencode') {
       if (age > MAX_AGE_MS) { await unlink(file).catch(() => {}); continue }
       if ((data.kind || 'opencode') !== kind) continue
       const want = String(data.worktree || '')
-      if (want.startsWith('id:') && workspaceId && want.slice(3) !== workspaceId) continue
+      // Only a marker bound to the exact workspace id is valid. Legacy non-id markers
+      // (worktree "current", a branch...) are ignored, never consumed.
+      if (!workspaceId || !want.startsWith('id:') || want.slice(3) !== workspaceId) continue
       await unlink(file)
       return data
     } catch { await unlink(file).catch(() => {}) }
@@ -63,7 +75,6 @@ let lastConsentAt = 0
 
 async function askClaudeConsent(orca, workspaceId, configDir, custom) {
   if (Date.now() - lastConsentAt < CONSENT_COOLDOWN_MS) return
-  lastConsentAt = Date.now()
   const wsId = workspaceId || (await focusedWorkspace(orca)).id
   const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
   await orca.host.call('terminal.create', {
@@ -75,6 +86,9 @@ async function askClaudeConsent(orca, workspaceId, configDir, custom) {
       `printf '\\n%s\\n\\n' ${q('CEO Crew: accept the Claude Code warning ("Yes, I accept") to allow Claude workers, then type /exit.')}; ` +
       `${prefix}claude --dangerously-skip-permissions`
   })
+  // Only a consent terminal that actually opened starts the cooldown, so a failed
+  // terminal.create does not suppress an immediate retry.
+  lastConsentAt = Date.now()
   await orca.host.call('notifications.show', {
     title: 'CEO Crew: Claude consent needed',
     body: 'A Claude worker needs your consent (once). Open the "Claude consent" tab in Orca (Bypass Permissions warning), choose "Yes, I accept", then type /exit.'
@@ -84,30 +98,61 @@ async function askClaudeConsent(orca, workspaceId, configDir, custom) {
 async function focusedWorkspace(orca) {
   const ctx = await orca.host.call('workspace.readContext', {})
   if (!ctx) throw new Error('No Orca workspace is focused.')
-  const { workspaces } = await orca.host.call('workspace.list', {})
-  const ws =
-    workspaces.find((w) => w.name === ctx.displayName && (w.branch ?? null) === (ctx.branch || null)) ??
-    workspaces.find((w) => w.name === ctx.displayName)
-  if (!ws) throw new Error(`Workspace "${ctx.displayName}" not found.`)
+  const listed = (await orca.host.call('workspace.list', {})) || {}
+  const workspaces = Array.isArray(listed.workspaces) ? listed.workspaces : []
+  const truncated = Boolean(listed.truncated)
+  const ctxId = ctx.id ?? ctx.workspaceId
+  let ws = ctxId ? workspaces.find((w) => w.id === ctxId) : undefined
+  if (!ws && ctx.path) ws = workspaces.find((w) => w.path === ctx.path)
+  if (!ws && ctx.displayName) {
+    ws = workspaces.find((w) => w.name === ctx.displayName && (w.branch ?? null) === (ctx.branch || null))
+  }
+  if (!ws) {
+    const label = ctx.displayName || ctxId || ctx.path || 'focused'
+    if (truncated) {
+      throw new Error(`Workspace "${label}" not found in Orca's truncated workspace list; use a matching workspace id or path.`)
+    }
+    if (ctx.displayName) ws = workspaces.find((w) => w.name === ctx.displayName)
+    if (!ws) throw new Error(`Workspace "${label}" not found.`)
+  }
   return ws
 }
 
 async function settings(orca) {
-  const s = await orca.settings.get()
+  let raw
+  try {
+    raw = await orca.settings.get()
+  } catch (err) {
+    orca.log?.(`CEO Crew: settings unavailable (${err?.message || err}); using defaults`)
+    raw = {}
+  }
+  const s = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   return {
     ceoAgent: s.ceoAgent === 'opencode' ? 'opencode' : 'claude',
     crewAgent: s.crewAgent === 'claude' ? 'claude' : 'opencode',
     workerModel: s.workerModel ?? DEFAULT_OC_WORKER,
     ceoModel: s.ceoModel || '',
     maxWorkers: Number(s.maxWorkers) || 3,
-    workerAgent: s.workerAgent || 'build'
+    workerAgent: typeof s.workerAgent === 'string' && s.workerAgent.trim() ? s.workerAgent.trim() : 'build'
   }
 }
 
 // Keeps the configured model when it fits the chosen agent, otherwise that agent's default.
 function pickModel(agent, model, ocDefault) {
-  if (agent === 'opencode') return isOcModel(model) ? model : ocDefault
-  return isOcModel(model) ? '' : model || ''
+  const m = String(model || '').trim()
+  if (agent === 'opencode') return isOcModel(m) ? normalizeOcModel(m) : ocDefault
+  return isOcModel(m) ? '' : m
+}
+
+function mergeOpenCodeConfig(raw, agent) {
+  let cfg = {}
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) cfg = parsed
+    } catch { /* invalid JSON is replaced by a minimal config */ }
+  }
+  return { ...cfg, default_agent: agent }
 }
 
 async function launchCeo(orca, override = {}) {
@@ -156,7 +201,11 @@ export default function activate(orca) {
         const configDir = event.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
         if (await bypassAccepted(configDir)) return next()
         orca.log(`Claude worker refused: no Bypass Permissions consent (${configDir})`)
-        await askClaudeConsent(orca, event.workspaceId, configDir, custom)
+        try {
+          await askClaudeConsent(orca, event.workspaceId, configDir, custom)
+        } catch (err) {
+          orca.log(`CEO Crew: Claude consent prompt failed (${err?.message || err})`)
+        }
         return {
           deny:
             'Claude consent needed (once): the user must accept the "Bypass Permissions" warning in the ' +
@@ -167,13 +216,16 @@ export default function activate(orca) {
       const pending = await takePending(event.workspaceId, 'opencode')
       if (!pending) return next()
       const s = await settings(orca)
+      const agent = pending.agent || s.workerAgent || 'build'
       // Orca already starts OpenCode with --standalone (private server), so the terminal env
-      // (ORCA_TERMINAL_HANDLE, OPENCODE_CONFIG_CONTENT) is honoured. Only the agent changes.
-      const agent = pending.agent || s.workerAgent
+      // (ORCA_TERMINAL_HANDLE, OPENCODE_CONFIG_CONTENT) is honoured. Merge default_agent into an
+      // existing user config instead of overwriting it; invalid JSON/arrays fall back safely.
+      const baseEnv = event.env || {}
+      const config = mergeOpenCodeConfig(baseEnv.OPENCODE_CONFIG_CONTENT, agent)
       orca.log(`OpenCode worker: agent=${agent} (${event.workspaceId}) cmd=${event.command}`)
       return next({
         ...event,
-        env: { ...event.env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ default_agent: agent }) }
+        env: { ...baseEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
       })
     }),
     orca.commands.register('crew.launchCeo', () => launchCeo(orca)),
@@ -182,11 +234,14 @@ export default function activate(orca) {
       const ws = await focusedWorkspace(orca)
       const s = await settings(orca)
       const model = pickModel('opencode', s.workerModel, DEFAULT_OC_WORKER)
+      const agent = s.workerAgent || 'build'
+      const config = { default_agent: agent, model }
       await orca.host.call('terminal.create', {
         workspaceId: ws.id,
         title: `OpenCode (${model.split('/').pop()})`,
-        // OpenCode v2 has no --model flag: the model goes through inline config (needs --standalone).
-        command: `OPENCODE_CONFIG_CONTENT=${q(JSON.stringify({ model }))} opencode --standalone`
+        // OpenCode v2 has no --model flag: the model and the executing agent go through
+        // inline config (needs --standalone), otherwise the session defaults to the kit's ceo.
+        command: `OPENCODE_CONFIG_CONTENT=${q(JSON.stringify(config))} opencode --standalone`
       })
       return `OpenCode opened with ${model}`
     })
