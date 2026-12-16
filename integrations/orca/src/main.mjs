@@ -81,10 +81,13 @@ const eventWorkspaceId = (event) =>
 const readJson = async (f) => { try { return JSON.parse(await readFile(f, 'utf8')) } catch { return null } }
 
 async function bypassAccepted(configDir) {
-  const settings = await readJson(join(configDir, 'settings.json'))
+  // Normalize so equivalent default paths ($HOME/.claude/, $HOME/.claude/., paths with ..)
+  // still read ~/.claude.json.
+  const dir = resolve(configDir)
+  const settings = await readJson(join(dir, 'settings.json'))
   if (settings?.skipDangerousModePermissionPrompt === true) return true
-  const globals = [join(configDir, '.claude.json')]
-  if (configDir === join(homedir(), '.claude')) globals.push(join(homedir(), '.claude.json'))
+  const globals = [join(dir, '.claude.json')]
+  if (dir === resolve(join(homedir(), '.claude'))) globals.push(join(homedir(), '.claude.json'))
   for (const f of globals) if ((await readJson(f))?.bypassPermissionsModeAccepted === true) return true
   return false
 }
@@ -106,7 +109,7 @@ async function askClaudeConsent(orca, workspaceId, configDir, custom) {
   if (state.inFlight || Date.now() - state.lastAt < CONSENT_COOLDOWN_MS) return
   state.inFlight = true
   try {
-    const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
+    const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(key)} ` : ''
     await orca.host.call('terminal.create', {
       workspaceId,
       title: 'Claude consent',

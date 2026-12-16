@@ -394,6 +394,27 @@ const mark = (name, data, ageMs = 0) => {
   r = await run(cev)
   check("consent: accepted (.claude.json) lets the launch through", r.out === NEXT)
   fs.rmSync(path.join(cfg, ".claude.json"))
+  // Equivalent default paths must still read ~/.claude.json (and share the consent cooldown).
+  const defaultClaudeDir = path.join(home, ".claude")
+  fs.mkdirSync(defaultClaudeDir, { recursive: true })
+  fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ bypassPermissionsModeAccepted: true }))
+  for (const equivalent of [`${defaultClaudeDir}/`, `${defaultClaudeDir}/.`, `${home}/sub/../.claude`]) {
+    mark("c4-default.json", { kind: "claude", worktree: `id:${ws.id}` })
+    calls.length = 0
+    r = await run({ ...cev, env: { CLAUDE_CONFIG_DIR: equivalent } })
+    check(`consent: accepted (~/.claude.json) via equivalent default path ${equivalent.replace(home, "$HOME")} lets the launch through unchanged`,
+      r.out === NEXT && r.passed === undefined && !calls.some((c) => c.method === "terminal.create"),
+      JSON.stringify({ out: r.out, calls: calls.map((c) => c.method) }))
+  }
+  const otherDir = path.join(tmp, "claude-cfg-other"); fs.mkdirSync(otherDir)
+  mark("c4-other.json", { kind: "claude", worktree: `id:${ws.id}` })
+  calls.length = 0
+  r = await run({ ...cev, env: { CLAUDE_CONFIG_DIR: otherDir } })
+  check("consent: ~/.claude.json is not used for a non-default config dir",
+    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) &&
+    calls.some((c) => c.method === "terminal.create"), JSON.stringify(r.out))
+  fs.rmSync(path.join(home, ".claude.json"))
+  fs.rmSync(defaultClaudeDir, { recursive: true, force: true })
   mark("c5.json", { kind: "claude", worktree: `id:${ws.id}` })
   r = await run({ ...cev, command: "claude" })
   check("consent: a launch without the bypass flag is untouched", r.out === NEXT && r.passed === undefined)
