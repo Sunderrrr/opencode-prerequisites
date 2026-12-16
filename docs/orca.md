@@ -110,8 +110,9 @@ marker bound to the workspace id, `"worktree":"id:<workspaceId>"`):
 3. The user chooses "Yes, I accept" there and types `/exit`; the CEO prompt tells the CEO to wait for
    the user's confirmation and run `orca-crew` again. Later launches pass straight through.
 
-A Claude launch without `--dangerously-skip-permissions` still consumes its marker and passes
-through untouched, so the marker cannot open a consent terminal for a later unrelated launch.
+Only a Claude launch whose command contains `--dangerously-skip-permissions` may consume a
+Claude marker and be gated. An earlier unrelated Claude launch in the same workspace passes
+through untouched and leaves the marker for the real worker (bounded by its 3-minute TTL).
 The plugin never answers the warning itself. Claude sessions you start yourself are not touched.
 
 ## Why the launch hook
@@ -122,14 +123,17 @@ reporting". `orca-crew` drops a marker in `${XDG_CACHE_HOME:-~/.cache}/ceo-crew/
 before `worker-start`, bound to the workspace id (`"worktree":"id:<workspaceId>"`). `orca-ceo`
 and `orca-crew` derive that id from `ORCA_WORKSPACE_ID` (or `ORCA_WORKTREE_ID`) when
 `CREW_WORKTREE` is unset or `current`, and keep an explicit value. The hook consumes a marker
-only when its `worktree` is exactly `id:<launch workspaceId>` (using the focused workspace's id
-when the launch event omits `workspaceId`) and it is under 3 minutes old; non-id legacy markers
-are never consumed. Markers older than 3 minutes are removed, while fresh unreadable or partial
-markers are skipped and left for a later attempt. It merges `default_agent` into any existing
-`OPENCODE_CONFIG_CONTENT` (invalid JSON or an array falls back to `{"default_agent":...}`) and
-keeps the other env vars. If reading settings fails or lacks `workerAgent`, it falls back to
-`build`, never `ceo`. OpenCode launches you start yourself keep their default, and
-`crew.launchWorker` passes both the model and `default_agent` inline with `opencode --standalone`.
+only when its `worktree` is exactly `id:<launch workspaceId>` and it is under 3 minutes old.
+The launch workspace id comes only from event-scoped data: `event.workspaceId`, else
+`ORCA_WORKSPACE_ID` or `ORCA_WORKTREE_ID` from the launch env; never from the focused
+workspace. A launch with none passes through untouched and consumes no marker. Non-id legacy
+markers are never consumed. Markers older than 3 minutes are removed, while fresh unreadable
+or partial markers are skipped and left for a later attempt. It merges `default_agent` into
+any existing `OPENCODE_CONFIG_CONTENT` (invalid JSON or an array falls back to
+`{"default_agent":...}`) and keeps the other env vars. If reading settings fails or lacks
+`workerAgent`, it falls back to `build`, never `ceo`. OpenCode launches you start yourself keep
+their default, and `crew.launchWorker` passes both the model and `default_agent` inline with
+`opencode --standalone`.
 
 Orca starts OpenCode with `--standalone`, so the worker gets its own server and sees the
 terminal's environment. Through the shared background service (`opencode` without
@@ -141,7 +145,7 @@ reach the wrong mailbox.
 
 - `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations),
   hook (workspace binding, config merge, settings and consent failures, XDG cache) with a fake
-  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (90 checks, no Orca
+  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (103 checks, no Orca
   needed).
 - Checked by hand on Orca 1.4.258 / OpenCode 2.2.7 (Linux), brief "run `uname -r`, change no file":
   - Claude → DeepSeek: a Claude Code CEO (haiku, `-p`) started the worker with `orca-crew`, the

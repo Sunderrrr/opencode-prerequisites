@@ -259,27 +259,54 @@ const mark = (name, data, ageMs = 0) => {
   check("hook: settings without workerAgent still applies build",
     out === NEXT && cfg.default_agent === "build" && !fs.existsSync(f), JSON.stringify(passed))
 }
-// --- missing event.workspaceId and partial markers ---
+// --- missing event.workspaceId, env workspace id and partial markers ---
 {
   fs.rmSync(pending, { recursive: true, force: true })
   const f = mark("no-ws.json", { worktree: `id:${ws.id}`, agent: "plan" })
+  // Even with a plausible focused workspace (duplicate names included), it must not be used.
+  const savedList = workspaceListValue
+  const savedCtx = readContextValue
+  workspaceListValue = { workspaces: [{ ...ws, id: "dup::/r", name: "proj", branch: "main", path: "/r" }, ws], truncated: false }
+  readContextValue = { displayName: "proj", branch: "main", path: ws.path, terminals: [] }
   calls.length = 0
   const { out, passed } = await run({ ...ev("opencode"), workspaceId: undefined })
-  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
-  check("hook: missing event.workspaceId resolves the focused workspace and consumes its OpenCode marker",
-    out === NEXT && cfg.default_agent === "plan" && !fs.existsSync(f) &&
-    calls.some((c) => c.method === "workspace.readContext") && calls.some((c) => c.method === "workspace.list"),
-    JSON.stringify({ out: typeof out, passed, calls: calls.map((c) => c.method) }))
+  workspaceListValue = savedList
+  readContextValue = savedCtx
+  check("hook: missing event.workspaceId and no env id passes through without reading the focused workspace or consuming the marker",
+    out === NEXT && passed === undefined && fs.existsSync(f) &&
+    !calls.some((c) => c.method === "workspace.readContext" || c.method === "workspace.list"),
+    JSON.stringify({ out: typeof out, passed, calls: calls.map((c) => c.method), exists: fs.existsSync(f) }))
+  fs.unlinkSync(f)
 }
 {
-  const f = mark("no-ws-fail.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const f = mark("env-ws.json", { worktree: `id:${ws.id}`, agent: "plan" })
+  calls.length = 0
+  const { out, passed } = await run({ ...ev("opencode"), workspaceId: undefined, env: { A: "1", ORCA_WORKSPACE_ID: ws.id } })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: missing event.workspaceId uses ORCA_WORKSPACE_ID from the launch env for the marker match",
+    out === NEXT && cfg.default_agent === "plan" && !fs.existsSync(f) &&
+    !calls.some((c) => c.method === "workspace.readContext" || c.method === "workspace.list"),
+    JSON.stringify({ out: typeof out, cfg, calls: calls.map((c) => c.method) }))
+}
+{
+  // Duplicate names in the focused context must not redirect a launch that carries its own id.
+  const dup = { ...ws, id: "dup::/r", name: "proj", branch: "main", path: "/r" }
+  const savedList = workspaceListValue
   const savedCtx = readContextValue
-  readContextValue = null
-  let r
-  try { r = await run({ ...ev("opencode"), workspaceId: undefined }) } finally { readContextValue = savedCtx }
-  check("hook: missing event.workspaceId with no focused workspace passes through and keeps the marker",
-    r.out === NEXT && r.passed === undefined && fs.existsSync(f), JSON.stringify(r))
-  fs.unlinkSync(f)
+  workspaceListValue = { workspaces: [dup, ws], truncated: false }
+  readContextValue = { id: dup.id, displayName: "proj", branch: "main", path: dup.path, terminals: [] }
+  const fw = mark("dup-ws.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const fd = mark("dup-other.json", { worktree: `id:${dup.id}`, agent: "plan" })
+  calls.length = 0
+  const { out, passed } = await run({ ...ev("opencode"), workspaceId: ws.id })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: duplicate workspace names in the focused context do not override the launch event id",
+    out === NEXT && cfg.default_agent === "build" && !fs.existsSync(fw) && fs.existsSync(fd) &&
+    !calls.some((c) => c.method === "workspace.readContext" || c.method === "workspace.list"),
+    JSON.stringify({ out: typeof out, cfg, calls: calls.map((c) => c.method) }))
+  workspaceListValue = savedList
+  readContextValue = savedCtx
+  fs.unlinkSync(fd)
 }
 {
   fs.rmSync(pending, { recursive: true, force: true })
@@ -372,32 +399,46 @@ const mark = (name, data, ageMs = 0) => {
   check("consent: a launch without the bypass flag is untouched", r.out === NEXT && r.passed === undefined)
   fs.rmSync(pending, { recursive: true, force: true })
 }
-// --- Claude marker consumption without workspaceId or bypass flag ---
+// --- Claude marker consumption: workspace scope and bypass flag ---
 {
   fs.rmSync(pending, { recursive: true, force: true })
   const cfgNoWs = path.join(tmp, "claude-cfg-no-ws"); fs.mkdirSync(cfgNoWs)
   const cevNoWs = { agent: "claude", workspaceKind: "worktree", command: "claude '--dangerously-skip-permissions'", env: { CLAUDE_CONFIG_DIR: cfgNoWs } }
   const f = mark("c-nows.json", { kind: "claude", worktree: `id:${ws.id}` })
+  const savedList = workspaceListValue
+  const savedCtx = readContextValue
+  workspaceListValue = { workspaces: [{ ...ws, id: "dup::/r", name: "proj", branch: "main", path: "/r" }, ws], truncated: false }
+  readContextValue = { displayName: "proj", branch: "main", path: ws.path, terminals: [] }
   calls.length = 0
   const r = await run(cevNoWs)
+  workspaceListValue = savedList
+  readContextValue = savedCtx
+  check("consent: missing event.workspaceId with no env id passes through without a terminal, focused workspace call or marker consumption",
+    r.out === NEXT && r.passed === undefined && fs.existsSync(f) &&
+    !calls.some((c) => c.method === "terminal.create" || c.method === "workspace.readContext" || c.method === "workspace.list"),
+    JSON.stringify({ out: typeof r.out, calls: calls.map((c) => c.method), exists: fs.existsSync(f) }))
+  const rEnv = await run({ ...cevNoWs, env: { ...cevNoWs.env, ORCA_WORKTREE_ID: ws.id } })
   const t = calls.find((c) => c.method === "terminal.create")
-  check("consent: missing event.workspaceId resolves the focused workspace, consumes the Claude marker and opens consent there",
-    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) && !fs.existsSync(f) &&
-    t?.params.workspaceId === ws.id && t.params.title === "Claude consent",
-    JSON.stringify({ out: r.out, calls: calls.map((c) => c.method) }))
+  check("consent: missing event.workspaceId uses ORCA_WORKTREE_ID from the launch env for the marker match",
+    typeof rEnv.out?.deny === "string" && /Claude consent needed/.test(rEnv.out.deny) && !fs.existsSync(f) &&
+    t?.params.workspaceId === ws.id && t.params.title === "Claude consent" &&
+    !calls.some((c) => c.method === "workspace.readContext" || c.method === "workspace.list"),
+    JSON.stringify({ out: rEnv.out, calls: calls.map((c) => c.method), exists: fs.existsSync(f) }))
   fs.rmSync(pending, { recursive: true, force: true })
   const cfgNoGate = path.join(tmp, "claude-cfg-no-gate"); fs.mkdirSync(cfgNoGate)
   const cevNoGate = { agent: "claude", workspaceId: ws.id, workspaceKind: "worktree", command: "claude", env: { CLAUDE_CONFIG_DIR: cfgNoGate } }
   const g = mark("c-nogate.json", { kind: "claude", worktree: `id:${ws.id}` })
   calls.length = 0
   const r1 = await run(cevNoGate)
-  check("consent: a Claude launch without the bypass flag consumes its marker and passes through unchanged",
-    r1.out === NEXT && r1.passed === undefined && !fs.existsSync(g) && calls.length === 0,
+  check("consent: a Claude launch without the bypass flag passes through untouched and leaves the marker for the gated worker",
+    r1.out === NEXT && r1.passed === undefined && fs.existsSync(g) && calls.length === 0,
     JSON.stringify({ out: typeof r1.out, calls: calls.map((c) => c.method), exists: fs.existsSync(g) }))
   const r2 = await run({ ...cevNoGate, command: "claude '--dangerously-skip-permissions'" })
-  check("consent: a following gated launch with no marker opens no consent terminal",
-    r2.out === NEXT && r2.passed === undefined && !calls.some((c) => c.method === "terminal.create"),
-    JSON.stringify({ out: typeof r2.out, calls: calls.map((c) => c.method) }))
+  const t2 = calls.find((c) => c.method === "terminal.create")
+  check("consent: the following gated launch consumes the marker and opens consent",
+    typeof r2.out?.deny === "string" && /Claude consent needed/.test(r2.out.deny) && !fs.existsSync(g) &&
+    t2?.params.workspaceId === ws.id && t2.params.title === "Claude consent",
+    JSON.stringify({ out: r2.out, calls: calls.map((c) => c.method), exists: fs.existsSync(g) }))
   fs.rmSync(pending, { recursive: true, force: true })
 }
 {

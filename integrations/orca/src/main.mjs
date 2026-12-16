@@ -69,16 +69,10 @@ async function takePending(workspaceId, kind = 'opencode') {
   return null
 }
 
-// The launch event normally carries workspaceId; when a host omits it, resolve the focused
-// workspace so pending markers still match. Fail open when no workspace can be resolved.
-async function eventWorkspaceId(orca, event) {
-  if (event.workspaceId) return event.workspaceId
-  try {
-    return (await focusedWorkspace(orca))?.id || null
-  } catch {
-    return null
-  }
-}
+// Only event-scoped data identifies the launch workspace. Never fall back to the focused
+// workspace: a non-focused launch could consume another workspace's marker.
+const eventWorkspaceId = (event) =>
+  event.workspaceId || event.env?.ORCA_WORKSPACE_ID || event.env?.ORCA_WORKTREE_ID || null
 
 // Claude Code's Bypass Permissions consent: Orca starts Claude workers with
 // --dangerously-skip-permissions, and Claude Code asks once to accept a warning. Without that
@@ -112,10 +106,9 @@ async function askClaudeConsent(orca, workspaceId, configDir, custom) {
   if (state.inFlight || Date.now() - state.lastAt < CONSENT_COOLDOWN_MS) return
   state.inFlight = true
   try {
-    const wsId = workspaceId || (await focusedWorkspace(orca)).id
     const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
     await orca.host.call('terminal.create', {
-      workspaceId: wsId,
+      workspaceId,
       title: 'Claude consent',
       // The shell rewrites the tab title: set it again (OSC sequence) before starting Claude.
       command:
@@ -235,12 +228,13 @@ export default function activate(orca) {
   disposables.push(
     orca.hooks.on('agent.launch.before', async (event, next) => {
       if (event.agent === 'claude') {
-        const workspaceId = await eventWorkspaceId(orca, event)
+        const workspaceId = eventWorkspaceId(event)
         if (!workspaceId) return next()
-        // Consume the marker before the flag test: a launch without the bypass flag must
-        // clear its marker instead of leaving it for a later, unrelated gated launch.
-        if (!(await takePending(workspaceId, 'claude'))) return next()
+        // Only a launch with the bypass flag may consume a Claude marker and be gated: an
+        // unrelated launch in the same workspace passes through and leaves the marker for the
+        // real worker (its 3-minute TTL bounds the wait).
         if (!/(^|\s)'?--dangerously-skip-permissions'?(\s|$)/.test(String(event.command || ''))) return next()
+        if (!(await takePending(workspaceId, 'claude'))) return next()
         const custom = Boolean(event.env?.CLAUDE_CONFIG_DIR)
         const configDir = event.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
         if (await bypassAccepted(configDir)) return next()
@@ -257,7 +251,7 @@ export default function activate(orca) {
         }
       }
       if (!String(event.agent || '').startsWith('opencode')) return next()
-      const workspaceId = await eventWorkspaceId(orca, event)
+      const workspaceId = eventWorkspaceId(event)
       if (!workspaceId) return next()
       const pending = await takePending(workspaceId, 'opencode')
       if (!pending) return next()
