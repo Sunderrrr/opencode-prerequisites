@@ -2,7 +2,7 @@
 // The CEO then delegates to workers (OpenCode or Claude Code) through `orca-crew`
 // (`orca orchestration worker-start`).
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { readdir, readFile, stat, unlink } from 'node:fs/promises'
 
@@ -71,14 +71,21 @@ async function bypassAccepted(configDir) {
 }
 
 const CONSENT_COOLDOWN_MS = 120_000
-let lastConsentAt = 0
-let consentInFlight = false
+// One cooldown/in-flight reservation per normalized Claude config dir: consent is asked per
+// directory, so a launch for another dir must not be blocked by this dir's cooldown.
+const consentByDir = new Map()
 
 async function askClaudeConsent(orca, workspaceId, configDir, custom) {
-  // Reserve before the first await so concurrent launches cannot all pass the cooldown
-  // check while a consent terminal is still being created.
-  if (consentInFlight || Date.now() - lastConsentAt < CONSENT_COOLDOWN_MS) return
-  consentInFlight = true
+  const key = resolve(configDir)
+  let state = consentByDir.get(key)
+  if (!state) {
+    state = { lastAt: 0, inFlight: false }
+    consentByDir.set(key, state)
+  }
+  // Reserve before the first await so concurrent launches for the same dir cannot all pass
+  // the cooldown check while a consent terminal is still being created.
+  if (state.inFlight || Date.now() - state.lastAt < CONSENT_COOLDOWN_MS) return
+  state.inFlight = true
   try {
     const wsId = workspaceId || (await focusedWorkspace(orca)).id
     const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
@@ -93,9 +100,9 @@ async function askClaudeConsent(orca, workspaceId, configDir, custom) {
     })
     // Only a consent terminal that actually opened starts the cooldown, so a failed
     // terminal.create does not suppress an immediate retry.
-    lastConsentAt = Date.now()
+    state.lastAt = Date.now()
   } finally {
-    consentInFlight = false
+    state.inFlight = false
   }
   await orca.host.call('notifications.show', {
     title: 'CEO Crew: Claude consent needed',

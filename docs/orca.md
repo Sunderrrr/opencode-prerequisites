@@ -104,9 +104,9 @@ marker bound to the workspace id, `"worktree":"id:<workspaceId>"`):
    `bypassPermissionsModeAccepted` in `.claude.json` (`~/.claude.json` for the default dir).
 2. Without it, the hook refuses that launch with "Claude consent needed", opens an Orca terminal
    titled "Claude consent" running `claude --dangerously-skip-permissions` with the same config dir,
-   and shows a desktop notification. At most one terminal every 2 minutes, counted only once the
-   consent terminal was actually created: if opening it fails, the launch is still refused and an
-   immediate retry tries again.
+   and shows a desktop notification. At most one terminal every 2 minutes per Claude config dir,
+   counted only once the consent terminal was actually created: if opening it fails, the launch is
+   still refused and an immediate retry tries again.
 3. The user chooses "Yes, I accept" there and types `/exit`; the CEO prompt tells the CEO to wait for
    the user's confirmation and run `orca-crew` again. Later launches pass straight through.
 

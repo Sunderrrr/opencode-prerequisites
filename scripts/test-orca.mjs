@@ -294,6 +294,21 @@ const mark = (name, data, ageMs = 0) => {
   mark("c2.json", { kind: "claude", worktree: `id:${ws.id}` })
   const n = calls.length; r = await run(cev)
   check("consent: a retry within 2 minutes is refused without a second terminal", typeof r.out?.deny === "string" && calls.length === n)
+  // The cooldown is per Claude config dir: another CLAUDE_CONFIG_DIR opens its own terminal.
+  const cfgB = path.join(tmp, "claude-cfg-b"); fs.mkdirSync(cfgB)
+  const cevB = { ...cev, env: { CLAUDE_CONFIG_DIR: cfgB } }
+  mark("c2b.json", { kind: "claude", worktree: `id:${ws.id}` })
+  const nB = calls.length
+  r = await run(cevB)
+  const tb = calls.slice(nB).find((c) => c.method === "terminal.create")
+  check("consent: a different CLAUDE_CONFIG_DIR has its own cooldown and opens a new consent terminal",
+    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) &&
+    tb?.params.command.includes(`CLAUDE_CONFIG_DIR='${cfgB}' claude --dangerously-skip-permissions`), JSON.stringify({ out: r.out, calls: calls.slice(nB) }))
+  mark("c2c.json", { kind: "claude", worktree: `id:${ws.id}` })
+  const nB2 = calls.length
+  r = await run(cevB)
+  check("consent: a repeat within the cooldown for that config dir is refused without a new terminal",
+    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) && calls.length === nB2, JSON.stringify({ out: r.out, calls: calls.length }))
   fs.writeFileSync(path.join(cfg, "settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }))
   mark("c3.json", { kind: "claude", worktree: `id:${ws.id}` })
   r = await run(cev)
