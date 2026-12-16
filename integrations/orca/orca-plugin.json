@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "ceo-crew",
   "name": "CEO Crew",
-  "version": "0.1.0",
-  "description": "Claude Code as CEO (coordinator) and OpenCode Go agents (DeepSeek by default) as workers, through Orca orchestration.",
+  "version": "0.2.0",
+  "description": "CEO and workers of your choice (Claude Code or OpenCode Go/DeepSeek), in every combination, through Orca orchestration.",
   "engines": {
     "orca": ">=1.4.257"
   },
@@ -28,7 +28,27 @@
     "commands": [
       {
         "id": "crew.launchCeo",
-        "title": "CEO Crew: start Claude CEO",
+        "title": "CEO Crew: start the CEO (from settings)",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeDeepseek",
+        "title": "CEO Crew: Claude → DeepSeek",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.deepseekClaude",
+        "title": "CEO Crew: DeepSeek → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeClaude",
+        "title": "CEO Crew: Claude → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.deepseekDeepseek",
+        "title": "CEO Crew: DeepSeek → DeepSeek",
         "when": "workspace"
       },
       {
@@ -49,33 +69,48 @@
         "id": "crew",
         "text": "CEO",
         "icon": "bot",
-        "tooltip": "Start Claude CEO with OpenCode workers",
+        "tooltip": "Start the CEO and its workers (from settings)",
         "command": "crew.launchCeo"
       }
     ],
     "settings": [
       {
-        "key": "workerModel",
-        "title": "Worker model (OpenCode Go)",
-        "description": "OpenCode model the CEO gives its workers. Full list: `opencode models`.",
+        "key": "ceoAgent",
+        "title": "CEO agent",
+        "description": "claude = Claude Code; opencode = OpenCode (inline crew-ceo agent, which may run commands).",
         "type": "string",
-        "default": "opencode-go/deepseek-v4.1-flash",
+        "default": "claude",
         "enum": [
-          "opencode-go/deepseek-v4.1-flash",
-          "opencode-go/deepseek-v4-pro",
-          "opencode-go/kimi-k3.1-pro",
-          "opencode-go/glm-5.4",
-          "opencode-go/qwen4-max",
-          "opencode-go/minimax-m4"
+          "claude",
+          "opencode"
+        ]
+      },
+      {
+        "key": "crewAgent",
+        "title": "Worker agent",
+        "description": "opencode = OpenCode Go (DeepSeek...); claude = Claude Code.",
+        "type": "string",
+        "default": "opencode",
+        "enum": [
+          "opencode",
+          "claude"
         ]
       },
       {
         "key": "ceoModel",
-        "title": "Claude CEO model",
-        "description": "Empty = Claude Code default. Examples: opus, sonnet.",
+        "title": "CEO model",
+        "description": "Claude: opus, sonnet, claude-opus-5-5... (empty = Claude Code default). OpenCode: an OpenCode Go model (empty = opencode-go/deepseek-v4-pro).",
         "type": "string",
         "default": "",
         "placeholder": "opus"
+      },
+      {
+        "key": "workerModel",
+        "title": "Worker model",
+        "description": "OpenCode: an OpenCode Go model (opencode-go/deepseek-v4.1-flash, deepseek-v4-pro, kimi-k3.1-pro, glm-5.4, qwen4-max...; `opencode models`). Claude: sonnet, haiku, opus or empty (default). A model that does not fit the chosen agent is replaced by that agent's default.",
+        "type": "string",
+        "default": "opencode-go/deepseek-v4.1-flash",
+        "placeholder": "opencode-go/deepseek-v4.1-flash"
       },
       {
         "key": "maxWorkers",

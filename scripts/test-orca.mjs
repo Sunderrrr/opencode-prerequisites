@@ -18,25 +18,29 @@ const m = JSON.parse(fs.readFileSync(path.join(DIR, "orca-plugin.json"), "utf8")
 check("manifest: version 2, trusted-worker, main exists", m.manifestVersion === 2 && m.execution === "trusted-worker" && fs.existsSync(path.join(DIR, m.main)))
 check("manifest: id not reserved", !m.id.startsWith("orca-"))
 const cmdIds = m.contributes.commands.map((c) => c.id)
-check("manifest: two commands", cmdIds.includes("crew.launchCeo") && cmdIds.includes("crew.launchWorker"))
+const PRESETS = ["crew.claudeDeepseek", "crew.deepseekClaude", "crew.claudeClaude", "crew.deepseekDeepseek"]
+check("manifest: generic, worker and four combination commands", ["crew.launchCeo", "crew.launchWorker", ...PRESETS].every((id) => cmdIds.includes(id)))
 check("manifest: agent.launch.before hook, fails open", m.contributes.hooks.some((h) => h.event === "agent.launch.before" && h.onError === "pass"))
 const caps = m.capabilities.map((c) => c.kind)
 check("manifest: capabilities", ["workspace:read", "terminal:send", "settings:own"].every((k) => caps.includes(k)))
 const setting = (k) => m.contributes.settings.find((s) => s.key === k)
 check("manifest: DeepSeek V4.1 Flash is the default worker model", setting("workerModel")?.default === "opencode-go/deepseek-v4.1-flash")
 check("manifest: default worker agent is build", setting("workerAgent")?.default === "build")
+check("manifest: ceoAgent claude|opencode, default claude", setting("ceoAgent")?.default === "claude" && setting("ceoAgent").enum.join() === "claude,opencode")
+check("manifest: crewAgent opencode|claude, default opencode", setting("crewAgent")?.default === "opencode" && setting("crewAgent").enum.includes("claude"))
+check("manifest: workerModel accepts Claude models (no enum)", !setting("workerModel").enum)
 
 // --- worker (fake host) ---
 const home = path.join(tmp, "home"); fs.mkdirSync(home)
 process.env.HOME = home
 const pending = path.join(home, ".cache", "ceo-crew", "pending")
 const { default: activate, deactivate } = await import(pathToFileURL(path.join(DIR, m.main)).href)
-const commands = {}; const hooks = {}; const calls = []
+const commands = {}; const hooks = {}; const calls = []; let settingsValue = {}
 const ws = { id: "repo::/p", kind: "worktree", name: "proj", path: "/p", branch: "main", hostId: "local" }
 const orca = {
   commands: { register: (id, fn) => { commands[id] = fn; return { dispose() { delete commands[id] } } } },
   hooks: { on: (name, fn) => { hooks[name] = fn; return { dispose() { delete hooks[name] } } } },
-  settings: { get: async () => ({}) },
+  settings: { get: async () => settingsValue },
   log: () => {},
   host: {
     call: async (method, params) => {
@@ -60,6 +64,43 @@ check("launchCeo: runs orca-ceo with the exact workspace and defaults",
   create.params.command.includes("CREW_MODEL='opencode-go/deepseek-v4.1-flash'") && create.params.command.includes("CREW_WORKER_AGENT='build'"),
   create.params.command)
 check("launchCeo: returns a message", typeof res === "string" && res.includes("proj"))
+check("launchCeo: defaults to a Claude CEO with OpenCode workers",
+  create.params.command.includes("CEO_AGENT='claude'") && create.params.command.includes("CREW_AGENT='opencode'") && create.params.command.includes("CEO_MODEL=''"))
+
+const launch = async (id, settings = {}) => {
+  settingsValue = settings; calls.length = 0
+  await commands[id](); settingsValue = {}
+  return calls.find((c) => c.method === "terminal.create").params.command
+}
+{
+  const c = await launch("crew.deepseekClaude")
+  check("preset DeepSeek → Claude: OpenCode CEO on deepseek-v4-pro, Claude workers without an OpenCode model",
+    c.includes("CEO_AGENT='opencode'") && c.includes("CEO_MODEL='opencode-go/deepseek-v4-pro'") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL=''"), c)
+}
+{
+  const c = await launch("crew.claudeClaude", { workerModel: "haiku", ceoModel: "opus" })
+  check("preset Claude → Claude: keeps Claude models from settings",
+    c.includes("CEO_AGENT='claude'") && c.includes("CEO_MODEL='opus'") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL='haiku'"), c)
+}
+{
+  const c = await launch("crew.deepseekDeepseek", { ceoModel: "opus", workerModel: "opencode-go/glm-5.4" })
+  check("preset DeepSeek → DeepSeek: Claude CEO model replaced, OpenCode worker model kept",
+    c.includes("CEO_AGENT='opencode'") && c.includes("CEO_MODEL='opencode-go/deepseek-v4-pro'") && c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='opencode-go/glm-5.4'"), c)
+}
+{
+  const c = await launch("crew.claudeDeepseek", { workerModel: "haiku" })
+  check("preset Claude → DeepSeek: Claude worker model replaced by the OpenCode default",
+    c.includes("CEO_AGENT='claude'") && c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='opencode-go/deepseek-v4.1-flash'"), c)
+}
+{
+  const c = await launch("crew.launchCeo", { ceoAgent: "opencode", crewAgent: "claude", workerModel: "sonnet" })
+  check("launchCeo: follows the agent settings", c.includes("CEO_AGENT='opencode'") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL='sonnet'"), c)
+}
+{
+  const c = await launch("crew.launchWorker")
+  check("launchWorker: standalone OpenCode with the model as inline config",
+    c.includes("opencode --standalone") && c.includes('"model":"opencode-go/deepseek-v4.1-flash"') && !c.includes("--model"), c)
+}
 
 const hook = hooks["agent.launch.before"]
 const NEXT = Symbol("next")
@@ -107,7 +148,7 @@ cp "$spec" "${log}.spec"; ls "$HOME/.cache/ceo-crew/pending" > "${log}.pending"
 echo '{"ok":true}'
 `, { mode: 0o755 })
 fs.writeFileSync(path.join(fakeBin, "claude"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${log}.claude"\n`, { mode: 0o755 })
-fs.writeFileSync(path.join(fakeBin, "opencode"), "#!/usr/bin/env bash\n", { mode: 0o755 })
+fs.writeFileSync(path.join(fakeBin, "opencode"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${log}.opencode"\nprintf '%s' "$OPENCODE_CONFIG_CONTENT" > "${log}.occfg"\n`, { mode: 0o755 })
 const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, XDG_CACHE_HOME: "" }
 delete env.XDG_CACHE_HOME
 const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { env, input, encoding: "utf8" })
@@ -134,11 +175,58 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-crew: no --model for a non-OpenCode agent", r.status === 0 && !args.includes("--model"))
 }
 {
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "haiku" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  const at = (flag) => args[args.indexOf(flag) + 1]
+  check("orca-crew: Claude worker gets --agent claude --model haiku", r.status === 0 && at("--agent") === "claude" && at("--model") === "haiku", args.join(" "))
+  check("orca-crew: no launch marker for a Claude worker", fs.readFileSync(`${log}.pending`, "utf8").trim() === "")
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "opencode-go/glm-5.4" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: OpenCode model dropped for a Claude worker", r.status === 0 && !args.includes("--model"))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_MODEL: "sonnet" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: Claude model replaced by the OpenCode default for an OpenCode worker", r.status === 0 && args[args.indexOf("--model") + 1] === "opencode-go/deepseek-v4.1-flash")
+}
+{
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), ["--resume"], { env: { ...env, CEO_MODEL: "opus", CREW_MAX: "5" }, encoding: "utf8" })
   const args = fs.readFileSync(`${log}.claude`, "utf8")
-  check("orca-ceo: starts claude with the appended CEO prompt", r.status === 0 && args.startsWith("--append-system-prompt\n# Role: CEO"), r.stderr)
+  check("orca-ceo: starts claude with the appended CEO prompt", r.status === 0 && args.startsWith("--append-system-prompt\n# Role: CEO of a team"), r.stderr)
   check("orca-ceo: placeholders substituted", !args.includes("{{") && args.includes("opencode-go/deepseek-v4.1-flash") && args.includes("At most **5**"))
   check("orca-ceo: --model and extra arguments passed", args.includes("\n--model\nopus\n") && args.trimEnd().endsWith("--resume"))
+  check("orca-ceo: Claude CEO prompt names OpenCode workers and kit roles", args.includes("You are the CEO (Claude Code, model opus)") && args.includes("OpenCode (executing agent build") && args.includes("`qa`"))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "sonnet" }, encoding: "utf8" })
+  const args = fs.readFileSync(`${log}.claude`, "utf8")
+  check("orca-ceo: Claude → Claude prompt", r.status === 0 && args.includes("**Claude Code on the sonnet model**") && args.includes("--agent claude --model sonnet") && !args.includes("`qa`") && !args.includes("{{"), args.slice(0, 600))
+}
+{
+  fs.rmSync(`${log}.claude`, { force: true })
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), ["--continue"], { env: { ...env, CEO_AGENT: "opencode", CREW_AGENT: "claude", CEO_MODEL: "opus" }, encoding: "utf8" })
+  const args = fs.readFileSync(`${log}.opencode`, "utf8").trim().split("\n")
+  let cfg = {}; try { cfg = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8")) } catch {}
+  const a = cfg.agent?.["crew-ceo"] ?? {}
+  check("orca-ceo (OpenCode CEO): opencode --standalone plus extra arguments, not claude", r.status === 0 && args[0] === "--standalone" && args[1] === "--continue" && !fs.existsSync(`${log}.claude`), r.stderr + args.join(" "))
+  check("orca-ceo (OpenCode CEO): inline crew-ceo primary agent is the default", cfg.default_agent === "crew-ceo" && a.mode === "primary")
+  check("orca-ceo (OpenCode CEO): crew-ceo may run commands", a.permission?.bash === "allow")
+  check("orca-ceo (OpenCode CEO): Claude model replaced by deepseek-v4-pro", a.model === "opencode-go/deepseek-v4-pro")
+  check("orca-ceo (OpenCode CEO): neutral prompt naming Claude Code workers", a.prompt?.includes("You are the CEO (OpenCode, model opencode-go/deepseek-v4-pro)") && a.prompt.includes("**Claude Code**") && a.prompt.includes("--agent claude\n") && !a.prompt.includes("{{"), a.prompt?.slice(0, 500))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "opencode-go/kimi-k3.1-pro", CREW_MODEL: "haiku" }, encoding: "utf8" })
+  const a = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8")).agent["crew-ceo"]
+  check("orca-ceo (DeepSeek → DeepSeek): OpenCode CEO model kept, Claude worker model replaced",
+    r.status === 0 && a.model === "opencode-go/kimi-k3.1-pro" && a.prompt.includes("--agent opencode --model opencode-go/deepseek-v4.1-flash"))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "codex" }, encoding: "utf8" })
+  check("orca-ceo: unknown CEO_AGENT exits 2", r.status === 2)
+  const p = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_PRINT_PROMPT: "1", CREW_AGENT: "claude" }, encoding: "utf8" })
+  check("orca-ceo: CREW_PRINT_PROMPT prints the prompt only", p.status === 0 && p.stdout.startsWith("# Role: CEO") && p.stdout.includes("Claude Code"))
 }
 
 fs.rmSync(tmp, { recursive: true, force: true })

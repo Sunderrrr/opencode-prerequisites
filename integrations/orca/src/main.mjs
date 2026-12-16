@@ -1,5 +1,6 @@
-// CEO Crew: opens an Orca terminal that starts Claude Code as CEO (bin/orca-ceo).
-// The CEO then delegates to OpenCode workers through `orca orchestration worker-start`.
+// CEO Crew: opens an Orca terminal that starts the CEO (Claude Code or OpenCode, bin/orca-ceo).
+// The CEO then delegates to workers (OpenCode or Claude Code) through `orca-crew`
+// (`orca orchestration worker-start`).
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -8,10 +9,17 @@ import { readdir, readFile, stat, unlink } from 'node:fs/promises'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
+const DEFAULT_OC_CEO = 'opencode-go/deepseek-v4-pro'
+const DEFAULT_OC_WORKER = 'opencode-go/deepseek-v4.1-flash'
+// OpenCode Go models are provider/model; Claude models (opus, sonnet, claude-opus-5-5...)
+// have no "/".
+const isOcModel = (m) => String(m || '').includes('/')
+const agentName = (a) => (a === 'opencode' ? 'OpenCode' : 'Claude')
+
 let disposables = []
 
 // orca-crew drops a marker right before `worker-start`; the hook consumes it so that only the
-// CEO's OpenCode launches are changed, never the ones you open yourself.
+// CEO's OpenCode launches change, not the ones you start yourself.
 const pendingDir = join(homedir(), '.cache', 'ceo-crew', 'pending')
 const MAX_AGE_MS = 180_000
 
@@ -47,11 +55,54 @@ async function focusedWorkspace(orca) {
 async function settings(orca) {
   const s = await orca.settings.get()
   return {
-    workerModel: s.workerModel || 'opencode-go/deepseek-v4.1-flash',
+    ceoAgent: s.ceoAgent === 'opencode' ? 'opencode' : 'claude',
+    crewAgent: s.crewAgent === 'claude' ? 'claude' : 'opencode',
+    workerModel: s.workerModel ?? DEFAULT_OC_WORKER,
     ceoModel: s.ceoModel || '',
     maxWorkers: Number(s.maxWorkers) || 3,
     workerAgent: s.workerAgent || 'build'
   }
+}
+
+// Keeps the configured model when it fits the chosen agent, otherwise that agent's default.
+function pickModel(agent, model, ocDefault) {
+  if (agent === 'opencode') return isOcModel(model) ? model : ocDefault
+  return isOcModel(model) ? '' : model || ''
+}
+
+async function launchCeo(orca, override = {}) {
+  const ws = await focusedWorkspace(orca)
+  const s = { ...(await settings(orca)), ...override }
+  const ceoModel = pickModel(s.ceoAgent, s.ceoModel, DEFAULT_OC_CEO)
+  const workerModel = pickModel(s.crewAgent, s.workerModel, DEFAULT_OC_WORKER)
+  const env = {
+    CREW_WORKTREE: 'id:' + ws.id,
+    CEO_AGENT: s.ceoAgent,
+    CEO_MODEL: ceoModel,
+    CREW_AGENT: s.crewAgent,
+    CREW_MODEL: workerModel,
+    CREW_WORKER_AGENT: s.workerAgent,
+    CREW_MAX: s.maxWorkers
+  }
+  const command =
+    Object.entries(env).map(([k, v]) => `${k}=${q(v)}`).join(' ') + ' ' + q(join(root, 'bin', 'orca-ceo'))
+  const label = `${agentName(s.ceoAgent)} → ${agentName(s.crewAgent)}`
+  const { terminalId } = await orca.host.call('terminal.create', {
+    workspaceId: ws.id,
+    title: `CEO ${label}`,
+    command
+  })
+  const crewDesc = `${agentName(s.crewAgent)}${workerModel ? ' ' + workerModel : ''}`
+  orca.log(`CEO ${label} started in ${ws.name} (${terminalId}), CEO ${ceoModel || 'default'}, workers ${crewDesc}`)
+  return `CEO ${agentName(s.ceoAgent)}${ceoModel ? ' (' + ceoModel + ')' : ''} started in "${ws.name}". Workers: ${crewDesc}`
+}
+
+// The four ready-made combinations. Configured models are kept when they fit.
+const PRESETS = {
+  'crew.claudeDeepseek': { ceoAgent: 'claude', crewAgent: 'opencode' },
+  'crew.deepseekClaude': { ceoAgent: 'opencode', crewAgent: 'claude' },
+  'crew.claudeClaude': { ceoAgent: 'claude', crewAgent: 'claude' },
+  'crew.deepseekDeepseek': { ceoAgent: 'opencode', crewAgent: 'opencode' }
 }
 
 export default function activate(orca) {
@@ -71,29 +122,19 @@ export default function activate(orca) {
         env: { ...event.env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ default_agent: agent }) }
       })
     }),
-    orca.commands.register('crew.launchCeo', async () => {
-      const ws = await focusedWorkspace(orca)
-      const s = await settings(orca)
-      const command =
-        `CREW_WORKTREE=${q('id:' + ws.id)} CREW_WORKER_AGENT=${q(s.workerAgent)} CREW_MODEL=${q(s.workerModel)} CEO_MODEL=${q(s.ceoModel)} CREW_MAX=${q(s.maxWorkers)} ` +
-        `${q(join(root, 'bin', 'orca-ceo'))}`
-      const { terminalId } = await orca.host.call('terminal.create', {
-        workspaceId: ws.id,
-        title: 'Claude CEO',
-        command
-      })
-      orca.log(`CEO started in ${ws.name} (${terminalId}), workers: ${s.workerModel}`)
-      return `Claude CEO started in "${ws.name}". Workers: ${s.workerModel}`
-    }),
+    orca.commands.register('crew.launchCeo', () => launchCeo(orca)),
+    ...Object.entries(PRESETS).map(([id, preset]) => orca.commands.register(id, () => launchCeo(orca, preset))),
     orca.commands.register('crew.launchWorker', async () => {
       const ws = await focusedWorkspace(orca)
       const s = await settings(orca)
+      const model = pickModel('opencode', s.workerModel, DEFAULT_OC_WORKER)
       await orca.host.call('terminal.create', {
         workspaceId: ws.id,
-        title: `OpenCode (${s.workerModel.split('/').pop()})`,
-        command: `opencode --model ${q(s.workerModel)}`
+        title: `OpenCode (${model.split('/').pop()})`,
+        // OpenCode v2 has no --model flag: the model goes through inline config (needs --standalone).
+        command: `OPENCODE_CONFIG_CONTENT=${q(JSON.stringify({ model }))} opencode --standalone`
       })
-      return `OpenCode opened with ${s.workerModel}`
+      return `OpenCode opened with ${model}`
     })
   )
 }
