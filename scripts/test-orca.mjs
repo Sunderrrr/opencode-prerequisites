@@ -309,6 +309,56 @@ const mark = (name, data, ageMs = 0) => {
   check("consent: a launch without the bypass flag is untouched", r.out === NEXT && r.passed === undefined)
   fs.rmSync(pending, { recursive: true, force: true })
 }
+{
+  // Concurrent launches on a fresh module instance (cooldown not armed): the first consent
+  // terminal.create hangs on a gate while the second launch goes through the hook.
+  const fresh = await import(`${pathToFileURL(path.join(DIR, m.main)).href}?concurrent=1`)
+  const calls2 = []; const hooks2 = {}
+  let terminalCreates = 0
+  let releaseCreate; const gate = new Promise((resolve) => { releaseCreate = resolve })
+  let signalStart; const started = new Promise((resolve) => { signalStart = resolve })
+  const orca2 = {
+    commands: { register: () => ({ dispose() {} }) },
+    hooks: { on: (name, fn) => { hooks2[name] = fn; return { dispose() {} } } },
+    settings: { get: async () => ({}) },
+    log: () => {},
+    host: {
+      call: async (method, params) => {
+        calls2.push({ method, params })
+        if (method === "terminal.create") {
+          terminalCreates++
+          // Only the first create waits; a buggy second create resolves at once so the
+          // test fails on the count instead of hanging.
+          if (terminalCreates === 1) { signalStart(); await gate }
+          return { terminalId: "t-consent" }
+        }
+        if (method === "notifications.show") return { delivered: true }
+        throw new Error(`unexpected ${method}`)
+      }
+    }
+  }
+  fresh.default(orca2)
+  const cfg2 = path.join(tmp, "claude-cfg-concurrent"); fs.mkdirSync(cfg2)
+  const cev2 = { agent: "claude", workspaceId: ws.id, workspaceKind: "worktree", command: "claude '--dangerously-skip-permissions'", env: { CLAUDE_CONFIG_DIR: cfg2 } }
+  mark("cc1.json", { kind: "claude", worktree: `id:${ws.id}` })
+  mark("cc2.json", { kind: "claude", worktree: `id:${ws.id}` })
+  const launch2 = () => hooks2["agent.launch.before"](cev2, () => NEXT)
+  const p1 = launch2()
+  await started
+  const p2 = launch2()
+  const o2 = await p2
+  releaseCreate()
+  const o1 = await p1
+  const creates = calls2.filter((c) => c.method === "terminal.create")
+  const notices = calls2.filter((c) => c.method === "notifications.show")
+  check("consent: concurrent launches open exactly one consent terminal and both are refused",
+    creates.length === 1 && notices.length === 1 &&
+    typeof o1?.deny === "string" && /Claude consent needed/.test(o1.deny) &&
+    typeof o2?.deny === "string" && /Claude consent needed/.test(o2.deny),
+    JSON.stringify({ creates: creates.length, notices: notices.length, o1, o2 }))
+  fresh.deactivate()
+  fs.rmSync(pending, { recursive: true, force: true })
+}
 deactivate()
 check("worker: deactivate disposes everything", Object.keys(commands).length === 0 && Object.keys(hooks).length === 0)
 

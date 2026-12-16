@@ -72,23 +72,31 @@ async function bypassAccepted(configDir) {
 
 const CONSENT_COOLDOWN_MS = 120_000
 let lastConsentAt = 0
+let consentInFlight = false
 
 async function askClaudeConsent(orca, workspaceId, configDir, custom) {
-  if (Date.now() - lastConsentAt < CONSENT_COOLDOWN_MS) return
-  const wsId = workspaceId || (await focusedWorkspace(orca)).id
-  const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
-  await orca.host.call('terminal.create', {
-    workspaceId: wsId,
-    title: 'Claude consent',
-    // The shell rewrites the tab title: set it again (OSC sequence) before starting Claude.
-    command:
-      `printf '\\033]0;Claude consent\\007'; ` +
-      `printf '\\n%s\\n\\n' ${q('CEO Crew: accept the Claude Code warning ("Yes, I accept") to allow Claude workers, then type /exit.')}; ` +
-      `${prefix}claude --dangerously-skip-permissions`
-  })
-  // Only a consent terminal that actually opened starts the cooldown, so a failed
-  // terminal.create does not suppress an immediate retry.
-  lastConsentAt = Date.now()
+  // Reserve before the first await so concurrent launches cannot all pass the cooldown
+  // check while a consent terminal is still being created.
+  if (consentInFlight || Date.now() - lastConsentAt < CONSENT_COOLDOWN_MS) return
+  consentInFlight = true
+  try {
+    const wsId = workspaceId || (await focusedWorkspace(orca)).id
+    const prefix = custom ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''
+    await orca.host.call('terminal.create', {
+      workspaceId: wsId,
+      title: 'Claude consent',
+      // The shell rewrites the tab title: set it again (OSC sequence) before starting Claude.
+      command:
+        `printf '\\033]0;Claude consent\\007'; ` +
+        `printf '\\n%s\\n\\n' ${q('CEO Crew: accept the Claude Code warning ("Yes, I accept") to allow Claude workers, then type /exit.')}; ` +
+        `${prefix}claude --dangerously-skip-permissions`
+    })
+    // Only a consent terminal that actually opened starts the cooldown, so a failed
+    // terminal.create does not suppress an immediate retry.
+    lastConsentAt = Date.now()
+  } finally {
+    consentInFlight = false
+  }
   await orca.host.call('notifications.show', {
     title: 'CEO Crew: Claude consent needed',
     body: 'A Claude worker needs your consent (once). Open the "Claude consent" tab in Orca (Bypass Permissions warning), choose "Yes, I accept", then type /exit.'
