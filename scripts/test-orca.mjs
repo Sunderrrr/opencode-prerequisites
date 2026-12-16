@@ -48,6 +48,7 @@ const orca = {
       if (method === "workspace.readContext") return { branch: "main", displayName: "proj", terminals: [] }
       if (method === "workspace.list") return { workspaces: [{ ...ws, id: "other::/q", name: "other" }, ws], truncated: false }
       if (method === "terminal.create") return { terminalId: "t1" }
+      if (method === "notifications.show") return { delivered: true }
       throw new Error(`unexpected ${method}`)
     }
   }
@@ -135,6 +136,44 @@ const mark = (name, data, ageMs = 0) => {
   const { passed } = await run(ev("opencode"))
   check("hook: stale marker ignored and removed", passed === undefined && !fs.existsSync(f))
 }
+// --- Claude worker: Bypass Permissions consent ---
+{
+  const cfg = path.join(tmp, "claude-cfg"); fs.mkdirSync(cfg)
+  const cev = { agent: "claude", workspaceId: ws.id, workspaceKind: "worktree", command: "claude '--dangerously-skip-permissions'", env: { CLAUDE_CONFIG_DIR: cfg } }
+  calls.length = 0
+  let r = await run(cev)
+  check("consent: Claude launch without a marker is untouched", r.out === NEXT && r.passed === undefined && calls.length === 0)
+  mark("c0.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build" })
+  r = await run(cev)
+  check("consent: an OpenCode marker is not used for Claude", r.out === NEXT && calls.length === 0)
+  fs.rmSync(pending, { recursive: true, force: true })
+  mark("c1.json", { kind: "claude", worktree: `id:${ws.id}` })
+  r = await run(cev)
+  check("consent: no consent yet, the launch is refused with a clear reason", typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny), JSON.stringify(r.out))
+  const t = calls.find((c) => c.method === "terminal.create")
+  check("consent: opens a \"Claude consent\" terminal with the launch's config dir",
+    t?.params.workspaceId === ws.id && t.params.title === "Claude consent" &&
+    t.params.command.includes(`CLAUDE_CONFIG_DIR='${cfg}' claude --dangerously-skip-permissions`) && t.params.command.includes("\\033]0;Claude consent"), t?.params.command)
+  check("consent: never answers the warning itself", !/yes|--accept|printf '1/i.test(t.params.command.split("claude --dangerously-skip-permissions")[1] ?? "x"))
+  check("consent: sends a notification", calls.some((c) => c.method === "notifications.show"))
+  mark("c2.json", { kind: "claude", worktree: `id:${ws.id}` })
+  const n = calls.length; r = await run(cev)
+  check("consent: a retry within 2 minutes is refused without a second terminal", typeof r.out?.deny === "string" && calls.length === n)
+  fs.writeFileSync(path.join(cfg, "settings.json"), JSON.stringify({ skipDangerousModePermissionPrompt: true }))
+  mark("c3.json", { kind: "claude", worktree: `id:${ws.id}` })
+  r = await run(cev)
+  check("consent: accepted (settings.json) lets the launch through unchanged", r.out === NEXT && r.passed === undefined)
+  fs.rmSync(path.join(cfg, "settings.json"))
+  fs.writeFileSync(path.join(cfg, ".claude.json"), JSON.stringify({ bypassPermissionsModeAccepted: true }))
+  mark("c4.json", { kind: "claude", worktree: `id:${ws.id}` })
+  r = await run(cev)
+  check("consent: accepted (.claude.json) lets the launch through", r.out === NEXT)
+  fs.rmSync(path.join(cfg, ".claude.json"))
+  mark("c5.json", { kind: "claude", worktree: `id:${ws.id}` })
+  r = await run({ ...cev, command: "claude" })
+  check("consent: a launch without the bypass flag is untouched", r.out === NEXT && r.passed === undefined)
+  fs.rmSync(pending, { recursive: true, force: true })
+}
 deactivate()
 check("worker: deactivate disposes everything", Object.keys(commands).length === 0 && Object.keys(hooks).length === 0)
 
@@ -144,7 +183,7 @@ const log = path.join(tmp, "orca.log")
 fs.writeFileSync(path.join(fakeBin, "orca"), `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "${log}"
 spec=""; prev=""; for a in "$@"; do [ "$prev" = --spec-file ] && spec=$a; prev=$a; done
-cp "$spec" "${log}.spec"; ls "$HOME/.cache/ceo-crew/pending" > "${log}.pending"
+cp "$spec" "${log}.spec"; ls "$HOME/.cache/ceo-crew/pending" > "${log}.pending"; cat "$HOME/.cache/ceo-crew/pending"/*.json > "${log}.marker" 2>/dev/null || true
 echo '{"ok":true}'
 `, { mode: 0o755 })
 fs.writeFileSync(path.join(fakeBin, "claude"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${log}.claude"\n`, { mode: 0o755 })
@@ -179,7 +218,8 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   const args = fs.readFileSync(log, "utf8").split("\n")
   const at = (flag) => args[args.indexOf(flag) + 1]
   check("orca-crew: Claude worker gets --agent claude --model haiku", r.status === 0 && at("--agent") === "claude" && at("--model") === "haiku", args.join(" "))
-  check("orca-crew: no launch marker for a Claude worker", fs.readFileSync(`${log}.pending`, "utf8").trim() === "")
+  const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: Claude worker writes a consent-check marker", marker.kind === "claude" && marker.worktree === "current" && fs.readdirSync(pending).length === 0, JSON.stringify(marker))
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "opencode-go/glm-5.4" }, encoding: "utf8" })

@@ -34,3 +34,5 @@ If Orca's `orchestration` skill is available, follow it for the details.
 - Insufficient delivery: send a corrected brief (`--retry-of` or a new task), 3 attempts max,
   then do it yourself or report the blocker.
 - End with a short summary for the user: done, verified, not verified.
+- If `orca-crew` fails with "Claude consent needed": tell the user to accept the warning in the Orca
+  tab "Claude consent", wait for their confirmation, then run the same delegation again.

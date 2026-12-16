@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ceo-crew",
   "name": "CEO Crew",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "CEO and workers of your choice (Claude Code or OpenCode Go/DeepSeek), in every combination, through Orca orchestration.",
   "engines": {
     "orca": ">=1.4.257"

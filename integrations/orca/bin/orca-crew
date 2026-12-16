@@ -26,11 +26,14 @@ trap 'rm -f "$tmp" ${marker:+"$marker"}' EXIT
 args=(orchestration worker-start --agent "$CREW_AGENT" --worktree "$CREW_WORKTREE"
       --task-title "$title" --spec-file "$tmp" --json)
 [[ -n $CREW_MODEL ]] && args+=(--model "$CREW_MODEL")
+# Marker read by the plugin's agent.launch.before hook: an executing agent for an OpenCode
+# worker, or the Claude Code Bypass Permissions consent check for a Claude worker.
+pending=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending
+mkdir -p "$pending"
+marker="$pending/$(date +%s%N)-$$.json"
 if [[ $CREW_AGENT == opencode* ]]; then
-  # Marker read by the plugin's agent.launch.before hook: the worker runs as an executing agent.
-  pending=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending
-  mkdir -p "$pending"
-  marker="$pending/$(date +%s%N)-$$.json"
-  printf '{"worktree":"%s","agent":"%s"}\n' "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" > "$marker"
+  printf '{"kind":"opencode","worktree":"%s","agent":"%s"}\n' "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" > "$marker"
+else
+  printf '{"kind":"claude","worktree":"%s"}\n' "$CREW_WORKTREE" > "$marker"
 fi
 orca "${args[@]}"

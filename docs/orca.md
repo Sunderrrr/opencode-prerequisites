@@ -87,12 +87,24 @@ without `--prompt` (as the plugin does), it opens on `crew-ceo`.
 ## Claude Code as workers
 
 `orca-crew` with `CREW_AGENT=claude` runs `worker-start --agent claude`, with `--model` only when
-a Claude model is given. No launch marker is written: the hook below only concerns OpenCode.
+a Claude model is given.
+
 Orca starts Claude workers with `--dangerously-skip-permissions` when its new-agent setting says
-so; Claude Code then shows a one-time "Bypass Permissions mode" warning and Orca fails the start
-with `agent_readiness: Agent startup blocked: agent-startup-menu-prompt`. Accept that warning once
-yourself (`claude --dangerously-skip-permissions` in a terminal), or change Orca's permission
-setting for new Claude agents, before using Claude workers.
+so. Claude Code then shows a one-time "Bypass Permissions mode" warning, and without it Orca fails
+the start with `agent_readiness: Agent startup blocked: agent-startup-menu-prompt`. The plugin
+handles that first time for the CEO's Claude workers (`orca-crew` writes a `"kind":"claude"`
+marker):
+
+1. The `agent.launch.before` hook checks the launch's Claude config dir (`CLAUDE_CONFIG_DIR`, else
+   `~/.claude`) for the consent: `skipDangerousModePermissionPrompt` in `settings.json`, or
+   `bypassPermissionsModeAccepted` in `.claude.json` (`~/.claude.json` for the default dir).
+2. Without it, the hook refuses that launch with "Claude consent needed", opens an Orca terminal
+   titled "Claude consent" running `claude --dangerously-skip-permissions` with the same config dir,
+   and shows a desktop notification. At most one terminal every 2 minutes.
+3. The user chooses "Yes, I accept" there and types `/exit`; the CEO prompt tells the CEO to wait for
+   the user's confirmation and run `orca-crew` again. Later launches pass straight through.
+
+The plugin never answers the warning itself. Claude sessions you start yourself are not touched.
 
 ## Why the launch hook
 
@@ -113,7 +125,7 @@ reach the wrong mailbox.
 
 - `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations)
   and hook with a fake host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode`
-  (52 checks, no Orca needed).
+  (62 checks, no Orca needed).
 - Checked by hand on Orca 1.4.258 / OpenCode 2.2.7 (Linux), brief "run `uname -r`, change no file":
   - Claude → DeepSeek: a Claude Code CEO (haiku, `-p`) started the worker with `orca-crew`, the
     worker ran as `build` on DeepSeek V4.1 Flash and the CEO read its `worker_done`.
@@ -122,4 +134,7 @@ reach the wrong mailbox.
   - DeepSeek → Claude and Claude → Claude: the CEO side worked (`worker-start --agent claude
     --model haiku` accepted, failure reported back), but the Claude worker stopped on Claude
     Code's one-time Bypass Permissions warning (see "Claude Code as workers").
+  - Consent flow (plugin 0.2.1): `CREW_AGENT=claude orca-crew` without the consent was refused
+    with "Claude consent needed" and the consent terminal opened on the Bypass Permissions warning.
+    A Claude worker started after accepting it was not run end to end.
 - Not verified: macOS and Windows, SSH/remote Orca hosts, a long multi-worker session.
