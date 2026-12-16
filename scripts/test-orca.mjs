@@ -259,6 +259,54 @@ const mark = (name, data, ageMs = 0) => {
   check("hook: settings without workerAgent still applies build",
     out === NEXT && cfg.default_agent === "build" && !fs.existsSync(f), JSON.stringify(passed))
 }
+// --- missing event.workspaceId and partial markers ---
+{
+  fs.rmSync(pending, { recursive: true, force: true })
+  const f = mark("no-ws.json", { worktree: `id:${ws.id}`, agent: "plan" })
+  calls.length = 0
+  const { out, passed } = await run({ ...ev("opencode"), workspaceId: undefined })
+  const cfg = JSON.parse(passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: missing event.workspaceId resolves the focused workspace and consumes its OpenCode marker",
+    out === NEXT && cfg.default_agent === "plan" && !fs.existsSync(f) &&
+    calls.some((c) => c.method === "workspace.readContext") && calls.some((c) => c.method === "workspace.list"),
+    JSON.stringify({ out: typeof out, passed, calls: calls.map((c) => c.method) }))
+}
+{
+  const f = mark("no-ws-fail.json", { worktree: `id:${ws.id}`, agent: "build" })
+  const savedCtx = readContextValue
+  readContextValue = null
+  let r
+  try { r = await run({ ...ev("opencode"), workspaceId: undefined }) } finally { readContextValue = savedCtx }
+  check("hook: missing event.workspaceId with no focused workspace passes through and keeps the marker",
+    r.out === NEXT && r.passed === undefined && fs.existsSync(f), JSON.stringify(r))
+  fs.unlinkSync(f)
+}
+{
+  fs.rmSync(pending, { recursive: true, force: true })
+  fs.mkdirSync(pending, { recursive: true })
+  const partial = path.join(pending, "0-partial.json")
+  fs.writeFileSync(partial, '{"worktree":"id:')
+  const good = mark("1-good.json", { worktree: `id:${ws.id}`, agent: "build" })
+  let r = await run(ev("opencode"))
+  const cfg = JSON.parse(r.passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: a fresh partial marker is skipped without deletion and does not block a valid marker",
+    r.out === NEXT && cfg.default_agent === "build" && fs.existsSync(partial) && !fs.existsSync(good),
+    JSON.stringify({ existsPartial: fs.existsSync(partial), existsGood: fs.existsSync(good), passed: r.passed }))
+  const old = new Date(Date.now() - 10 * 60_000)
+  fs.utimesSync(partial, old, old)
+  r = await run(ev("opencode"))
+  check("hook: a stale partial marker is deleted and ignored",
+    r.out === NEXT && r.passed === undefined && !fs.existsSync(partial))
+  const broken = path.join(pending, "broken.json")
+  fs.symlinkSync(path.join(tmp, "does-not-exist"), broken)
+  r = await run(ev("opencode"))
+  let stillThere = false
+  try { stillThere = fs.lstatSync(broken).isSymbolicLink() } catch {}
+  check("hook: an unreadable marker (stat failure) is skipped without deletion",
+    r.out === NEXT && r.passed === undefined && stillThere)
+  fs.unlinkSync(broken)
+  fs.rmSync(pending, { recursive: true, force: true })
+}
 // --- Claude worker: Bypass Permissions consent ---
 {
   const cfg = path.join(tmp, "claude-cfg"); fs.mkdirSync(cfg)
@@ -322,6 +370,34 @@ const mark = (name, data, ageMs = 0) => {
   mark("c5.json", { kind: "claude", worktree: `id:${ws.id}` })
   r = await run({ ...cev, command: "claude" })
   check("consent: a launch without the bypass flag is untouched", r.out === NEXT && r.passed === undefined)
+  fs.rmSync(pending, { recursive: true, force: true })
+}
+// --- Claude marker consumption without workspaceId or bypass flag ---
+{
+  fs.rmSync(pending, { recursive: true, force: true })
+  const cfgNoWs = path.join(tmp, "claude-cfg-no-ws"); fs.mkdirSync(cfgNoWs)
+  const cevNoWs = { agent: "claude", workspaceKind: "worktree", command: "claude '--dangerously-skip-permissions'", env: { CLAUDE_CONFIG_DIR: cfgNoWs } }
+  const f = mark("c-nows.json", { kind: "claude", worktree: `id:${ws.id}` })
+  calls.length = 0
+  const r = await run(cevNoWs)
+  const t = calls.find((c) => c.method === "terminal.create")
+  check("consent: missing event.workspaceId resolves the focused workspace, consumes the Claude marker and opens consent there",
+    typeof r.out?.deny === "string" && /Claude consent needed/.test(r.out.deny) && !fs.existsSync(f) &&
+    t?.params.workspaceId === ws.id && t.params.title === "Claude consent",
+    JSON.stringify({ out: r.out, calls: calls.map((c) => c.method) }))
+  fs.rmSync(pending, { recursive: true, force: true })
+  const cfgNoGate = path.join(tmp, "claude-cfg-no-gate"); fs.mkdirSync(cfgNoGate)
+  const cevNoGate = { agent: "claude", workspaceId: ws.id, workspaceKind: "worktree", command: "claude", env: { CLAUDE_CONFIG_DIR: cfgNoGate } }
+  const g = mark("c-nogate.json", { kind: "claude", worktree: `id:${ws.id}` })
+  calls.length = 0
+  const r1 = await run(cevNoGate)
+  check("consent: a Claude launch without the bypass flag consumes its marker and passes through unchanged",
+    r1.out === NEXT && r1.passed === undefined && !fs.existsSync(g) && calls.length === 0,
+    JSON.stringify({ out: typeof r1.out, calls: calls.map((c) => c.method), exists: fs.existsSync(g) }))
+  const r2 = await run({ ...cevNoGate, command: "claude '--dangerously-skip-permissions'" })
+  check("consent: a following gated launch with no marker opens no consent terminal",
+    r2.out === NEXT && r2.passed === undefined && !calls.some((c) => c.method === "terminal.create"),
+    JSON.stringify({ out: typeof r2.out, calls: calls.map((c) => c.method) }))
   fs.rmSync(pending, { recursive: true, force: true })
 }
 {

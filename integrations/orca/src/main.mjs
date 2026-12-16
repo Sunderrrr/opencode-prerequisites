@@ -39,20 +39,45 @@ async function takePending(workspaceId, kind = 'opencode') {
   try { names = (await readdir(pendingDir)).filter((n) => n.endsWith('.json')).sort() } catch { return null }
   for (const name of names) {
     const file = join(pendingDir, name)
+    let age
     try {
-      const age = Date.now() - (await stat(file)).mtimeMs
-      const data = JSON.parse(await readFile(file, 'utf8'))
-      if (age > MAX_AGE_MS) { await unlink(file).catch(() => {}); continue }
-      if ((data.kind || 'opencode') !== kind) continue
-      const want = String(data.worktree || '')
-      // Only a marker bound to the exact workspace id is valid. Legacy non-id markers
-      // (worktree "current", a branch...) are ignored, never consumed.
-      if (!workspaceId || !want.startsWith('id:') || want.slice(3) !== workspaceId) continue
-      await unlink(file)
-      return data
-    } catch { await unlink(file).catch(() => {}) }
+      age = Date.now() - (await stat(file)).mtimeMs
+    } catch {
+      // Stat failure (vanished file, permissions): skip without deleting.
+      continue
+    }
+    // Stale markers are cleaned up, even if partial or unreadable.
+    if (age > MAX_AGE_MS) { await unlink(file).catch(() => {}); continue }
+    let data
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      data = parsed
+    } catch {
+      // A marker being written concurrently can be partial/unreadable; leave it in place
+      // for a later attempt instead of deleting a fresh marker.
+      continue
+    }
+    if ((data.kind || 'opencode') !== kind) continue
+    const want = String(data.worktree || '')
+    // Only a marker bound to the exact workspace id is valid. Legacy non-id markers
+    // (worktree "current", a branch...) are ignored, never consumed.
+    if (!workspaceId || !want.startsWith('id:') || want.slice(3) !== workspaceId) continue
+    try { await unlink(file) } catch { continue }
+    return data
   }
   return null
+}
+
+// The launch event normally carries workspaceId; when a host omits it, resolve the focused
+// workspace so pending markers still match. Fail open when no workspace can be resolved.
+async function eventWorkspaceId(orca, event) {
+  if (event.workspaceId) return event.workspaceId
+  try {
+    return (await focusedWorkspace(orca))?.id || null
+  } catch {
+    return null
+  }
 }
 
 // Claude Code's Bypass Permissions consent: Orca starts Claude workers with
@@ -210,14 +235,18 @@ export default function activate(orca) {
   disposables.push(
     orca.hooks.on('agent.launch.before', async (event, next) => {
       if (event.agent === 'claude') {
-        if (!/(^|\s)'?--dangerously-skip-permissions'?(\s|$)/.test(event.command)) return next()
-        if (!(await takePending(event.workspaceId, 'claude'))) return next()
+        const workspaceId = await eventWorkspaceId(orca, event)
+        if (!workspaceId) return next()
+        // Consume the marker before the flag test: a launch without the bypass flag must
+        // clear its marker instead of leaving it for a later, unrelated gated launch.
+        if (!(await takePending(workspaceId, 'claude'))) return next()
+        if (!/(^|\s)'?--dangerously-skip-permissions'?(\s|$)/.test(String(event.command || ''))) return next()
         const custom = Boolean(event.env?.CLAUDE_CONFIG_DIR)
         const configDir = event.env?.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
         if (await bypassAccepted(configDir)) return next()
         orca.log(`Claude worker refused: no Bypass Permissions consent (${configDir})`)
         try {
-          await askClaudeConsent(orca, event.workspaceId, configDir, custom)
+          await askClaudeConsent(orca, workspaceId, configDir, custom)
         } catch (err) {
           orca.log(`CEO Crew: Claude consent prompt failed (${err?.message || err})`)
         }
@@ -228,7 +257,9 @@ export default function activate(orca) {
         }
       }
       if (!String(event.agent || '').startsWith('opencode')) return next()
-      const pending = await takePending(event.workspaceId, 'opencode')
+      const workspaceId = await eventWorkspaceId(orca, event)
+      if (!workspaceId) return next()
+      const pending = await takePending(workspaceId, 'opencode')
       if (!pending) return next()
       const s = await settings(orca)
       const agent = pending.agent || s.workerAgent || 'build'
@@ -237,7 +268,7 @@ export default function activate(orca) {
       // existing user config instead of overwriting it; invalid JSON/arrays fall back safely.
       const baseEnv = event.env || {}
       const config = mergeOpenCodeConfig(baseEnv.OPENCODE_CONFIG_CONTENT, agent)
-      orca.log(`OpenCode worker: agent=${agent} (${event.workspaceId}) cmd=${event.command}`)
+      orca.log(`OpenCode worker: agent=${agent} (${workspaceId}) cmd=${event.command}`)
       return next({
         ...event,
         env: { ...baseEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
