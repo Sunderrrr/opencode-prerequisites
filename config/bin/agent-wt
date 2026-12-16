@@ -321,7 +321,7 @@ case "$cmd" in
     esac
     wt="$(canon_dir "$WT_DIR/$task")"
     registered=0
-    if git -C "$MAIN" worktree list --porcelain | grep -Fxq "worktree $wt"; then
+    if git -C "$MAIN" worktree list --porcelain | grep -Fx "worktree $wt" >/dev/null; then
       registered=1
     fi
     if [ "$registered" -eq 0 ]; then
