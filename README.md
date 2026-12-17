@@ -93,6 +93,10 @@ claude --agent ceo                 # start Claude Code with the CEO
 
 Model routing is explicit on every call: **haiku** for reading and mechanical work (`researcher`, `web-researcher`), **sonnet** for implementation and tests (`rust`, `backend`, `frontend`, `database`, `devops`, `qa`, `debugger`, `docs`), **opus** for architecture, security, review and arbitration (`ceo`, `architect`, `security`, `review`, `verify-app`, `integrator`, `designer`). Fixed variants (`rust-haiku`, `review-opus`, `architect-opus`) pin a tier even when a call omits `model:`. The MCP file is written to the **project root** (`./.mcp.json`), not inside `.claude/`; `--mcp-out` overrides the destination. Full details: [docs/claude-code.md](docs/claude-code.md).
 
+## Orca: Claude Code as CEO, OpenCode Go as workers
+
+`integrations/orca/` is an [Orca](https://github.com/stablyai/orca) plugin: Claude Code plans and reviews, OpenCode Go workers (DeepSeek V4.1 Flash by default) execute, supervised by Orca's orchestration. Start it from the **CEO** status bar item, `Mod+Alt+C` or `orca-ceo` in an Orca terminal. Installation, settings and the launch hook that runs workers as `build`: [docs/orca.md](docs/orca.md).
+
 ## Codex and Antigravity
 
 The same sources export to the two other harnesses. Both exporters are deterministic, idempotent, merge the MCP servers instead of replacing them and keep a backup before touching an existing config:
@@ -308,6 +312,7 @@ The kit is validated by script (`validate-kit.mjs`), by the **official OpenCode 
 - [docs/rea.md](docs/rea.md): the reverse pack, REA legal scope, `oc-rea` CLI, MCP, skill, optional native engines and troubleshooting.
 - [docs/security-audit.md](docs/security-audit.md): the `security-audit` skill, guidance vs full audit, six phases, artefacts, sandbox limits, agent mapping and the `/audit` command.
 - [docs/architecture.md](docs/architecture.md): the `architecture` pack (Matt Pocock's four skills), the `/architecture` command, the temp HTML report, CDN/CSP and headless limits, license and SHA.
+- [docs/orca.md](docs/orca.md): the Orca CEO Crew plugin, Claude Code as CEO with OpenCode Go workers.
 - [docs/code-mode.md](docs/code-mode.md): the Code Mode pattern in OpenCode and Claude Code, when a script beats tool calls, sandbox and secret rules.
 - [ROADMAP.md](ROADMAP.md): shipped and verified, open work, out of scope.
 - [CHANGELOG.md](CHANGELOG.md): what changes on `main` (Keep a Changelog, SemVer, v1.0.0, v1.0.1 and v1.1.0 tagged and signed).

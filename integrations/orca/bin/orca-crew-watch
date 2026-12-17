@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Follows one Orca worker in the background (started by orca-crew, logs in
+# ~/.cache/ceo-crew/watch/<dispatch>.log):
+#   - the worker is idle without having reported: it is reminded (twice at most) to send its
+#     worker_done, or to ask if it is blocked;
+#   - an OpenCode Go worker hit the Go usage limit: the time is noted in ~/.cache/ceo-crew/go-limit
+#     (orca-crew then sends OpenCode Go tasks to the local server for CREW_GO_LIMIT_TTL seconds)
+#     and, when a local server is set, the worker is stopped and the same brief restarted on it
+#     under the title "<title> (relay: local server)".
+#   orca-crew-watch <dispatchId> <title> <brief file>
+# Variables: CREW_MODEL, CREW_LOCAL_URL, CREW_LOCAL_MODEL, CREW_WATCH_INTERVAL (10 s),
+#   CREW_WATCH_IDLE (polls idle before a reminder, 4), CREW_WATCH_MAX (seconds, 7200).
+set -uo pipefail
+[[ $# -ge 3 ]] || { echo "usage: orca-crew-watch <dispatchId> <title> <brief file>" >&2; exit 2; }
+dispatch=$1; title=$2; brief=$3
+dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew
+interval=${CREW_WATCH_INTERVAL:-10}
+idle_limit=${CREW_WATCH_IDLE:-4}
+deadline=$(( $(date +%s) + ${CREW_WATCH_MAX:-7200} ))
+model=${CREW_MODEL:-}
+idle=0; reminders=0
+log() { printf '%s %s %s\n' "$(date +%H:%M:%S)" "$dispatch" "$*"; }
+field() { printf '%s' "$1" | grep -o "$2=[^ ]*" | head -1 | cut -d= -f2; }
+
+log "watching \"$title\" (${model:-default model})"
+while (( $(date +%s) < deadline )); do
+  sleep "$interval"
+  line=$(orca orchestration worker-show --dispatch "$dispatch" 2>/dev/null | head -1)
+  state=$(field "$line" state)
+  case $state in
+    succeeded|failed|stopped|abandoned|cancelled) log "settled: $state"; break ;;
+    '') continue ;;
+  esac
+  activity=$(field "$line" activity)
+  waiting=$(field "$line" waitingOnHuman)
+
+  if [[ $model == opencode-go/* ]] &&
+     orca orchestration worker-read --dispatch "$dispatch" --source auto 2>/dev/null | tail -n 80 | grep -qi 'usage limit reached'; then
+    mkdir -p "$cache"; date +%s > "$cache/go-limit"
+    log "OpenCode Go usage limit reached"
+    if [[ -n ${CREW_LOCAL_URL:-} && -n ${CREW_LOCAL_MODEL:-} && ${CREW_RELAY:-1} != 0 ]]; then
+      orca orchestration worker-stop --dispatch "$dispatch" --json >/dev/null 2>&1 || true
+      log "relay to the local server ($CREW_LOCAL_MODEL)"
+      CREW_AGENT=opencode CREW_MODEL="crew-local/$CREW_LOCAL_MODEL" \
+        "$dir/bin/orca-crew" "$title (relay: local server)" - < "$brief" || log "relay failed"
+    fi
+    break
+  fi
+
+  if [[ $activity == idle && $waiting != yes ]]; then
+    idle=$((idle + 1))
+  else
+    idle=0
+  fi
+  if (( idle >= idle_limit && reminders < 2 )); then
+    terminal=$(orca orchestration worker-show --dispatch "$dispatch" --json 2>/dev/null |
+      grep -o '"terminal":"[^"]*"' | head -1 | cut -d'"' -f4)
+    if [[ -n $terminal ]]; then
+      if orca terminal send --terminal "$terminal" --enter --text \
+        "CEO Crew reminder: if your task is done, send your worker_done report now with the Orca CLI command given in your instructions. If you are blocked, ask the coordinator with orca orchestration ask." \
+        >/dev/null 2>&1; then log "reminder sent"; else log "reminder failed"; fi
+      reminders=$((reminders + 1))
+    fi
+    idle=0
+  fi
+done
+rm -f "$brief"

@@ -87,6 +87,8 @@ jobs:
         run: node scripts/test-egm.mjs
       - name: "Mistral Vibe launcher (help, arguments, approval policy, output format, exit codes)"
         run: node scripts/test-mistral.mjs
+      - name: "Orca CEO Crew plugin (manifest, worker hook with a fake host, orca-crew/orca-ceo with fake CLIs)"
+        run: node scripts/test-orca.mjs
       - name: Android Containerfile (hadolint, errors only)
         run: docker run --rm -i docker.io/hadolint/hadolint:v2.15.1 hadolint --failure-threshold error - < addons/android/libexec/oc-android/Containerfile
       - name: Installation with the Android module, remembered then removed
@@ -114,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: ShellCheck
-        run: shellcheck install.sh uninstall.sh doctor.sh scripts/*.sh config/bin/* addons/android/bin/* addons/android/libexec/oc-android/*.sh addons/android/libexec/oc-android/adb-shim
+        run: shellcheck install.sh uninstall.sh doctor.sh scripts/*.sh config/bin/* integrations/orca/bin/* addons/android/bin/* addons/android/libexec/oc-android/*.sh addons/android/libexec/oc-android/adb-shim
 
   rust-template:
     runs-on: ${{ matrix.os }}

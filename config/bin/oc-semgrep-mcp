@@ -96,7 +96,7 @@ elif command -v pipx >/dev/null 2>&1; then
   fi
   fetch=()
   if [ -z "$pipx_python" ]; then
-    if pipx run --help 2>/dev/null | grep -q -- '--fetch-missing-python'; then
+    if pipx run --help 2>/dev/null | grep -F -- '--fetch-missing-python' >/dev/null; then
       pipx_python=3.12
       fetch=(--fetch-missing-python)
     else

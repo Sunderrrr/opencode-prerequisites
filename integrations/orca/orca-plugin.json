@@ -1,0 +1,272 @@
+{
+  "manifestVersion": 2,
+  "id": "ceo-crew",
+  "name": "CEO Crew",
+  "version": "0.4.0",
+  "description": "Claude Code, DeepSeek, Gemini, ChatGPT, Grok... as CEO or workers, through Orca orchestration (non-Claude AIs run as OpenCode on OpenCode Go).",
+  "engines": {
+    "orca": ">=1.4.257"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/main.mjs",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "crew.launchCeo",
+        "title": "CEO Crew: start the CEO (from settings)",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeDeepseek",
+        "title": "CEO Crew: Claude → DeepSeek",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.deepseekClaude",
+        "title": "CEO Crew: DeepSeek → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeClaude",
+        "title": "CEO Crew: Claude → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.deepseekDeepseek",
+        "title": "CEO Crew: DeepSeek → DeepSeek",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeGemini",
+        "title": "CEO Crew: Claude → Gemini",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeChatgpt",
+        "title": "CEO Crew: Claude → ChatGPT",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeGrok",
+        "title": "CEO Crew: Claude → Grok",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.geminiClaude",
+        "title": "CEO Crew: Gemini → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.chatgptClaude",
+        "title": "CEO Crew: ChatGPT → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.geminiDeepseek",
+        "title": "CEO Crew: Gemini → DeepSeek",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.launchWorker",
+        "title": "CEO Crew: open a standalone OpenCode worker",
+        "when": "workspace"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "crew.launchCeo",
+        "key": "Mod+Alt+C",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "crew",
+        "text": "CEO",
+        "icon": "bot",
+        "tooltip": "Start the CEO and its workers (from settings)",
+        "command": "crew.launchCeo"
+      }
+    ],
+    "settings": [
+      {
+        "key": "ceoAi",
+        "title": "CEO AI",
+        "description": "Which AI leads. Claude runs as Claude Code; the others run as OpenCode on their OpenCode Go model (DeepSeek V4 Pro, Gemini 4 Argon, GPT-6 Luna, Grok 4.7, Kimi K3.1 Pro, GLM 5.4, Qwen 4 Max). Overrides the CEO agent and, for non-Claude AIs, the CEO model. \"Local server\" uses the localUrl and localModel settings.",
+        "type": "string",
+        "default": "",
+        "enum": [
+          "",
+          "claude",
+          "deepseek",
+          "gemini",
+          "chatgpt",
+          "grok",
+          "kimi",
+          "glm",
+          "qwen",
+          "local"
+        ],
+        "enumLabels": [
+          "(use agent and model settings)",
+          "Claude (Claude Code)",
+          "DeepSeek",
+          "Gemini",
+          "ChatGPT (GPT)",
+          "Grok",
+          "Kimi",
+          "GLM",
+          "Qwen",
+          "Local server (OpenAI-compatible)"
+        ]
+      },
+      {
+        "key": "crewAi",
+        "title": "Worker AI",
+        "description": "Which AI does the work. Claude runs as Claude Code; the others run as OpenCode on their OpenCode Go model (DeepSeek V4.1 Flash, Gemini 4 Argon, GPT-5.6 Luna, Grok 4.7, Kimi K3, GLM 5.3 Flash, Qwen 3.8 Flash). Overrides the worker agent and, for non-Claude AIs, the worker model. \"Local server\" uses the localUrl and localModel settings.",
+        "type": "string",
+        "default": "",
+        "enum": [
+          "",
+          "claude",
+          "deepseek",
+          "gemini",
+          "chatgpt",
+          "grok",
+          "kimi",
+          "glm",
+          "qwen",
+          "local"
+        ],
+        "enumLabels": [
+          "(use agent and model settings)",
+          "Claude (Claude Code)",
+          "DeepSeek",
+          "Gemini",
+          "ChatGPT (GPT)",
+          "Grok",
+          "Kimi",
+          "GLM",
+          "Qwen",
+          "Local server (OpenAI-compatible)"
+        ]
+      },
+      {
+        "key": "ceoAgent",
+        "title": "CEO agent",
+        "description": "claude = Claude Code; opencode = OpenCode (inline crew-ceo agent, which may run commands).",
+        "type": "string",
+        "default": "claude",
+        "enum": [
+          "claude",
+          "opencode"
+        ]
+      },
+      {
+        "key": "crewAgent",
+        "title": "Worker agent",
+        "description": "opencode = OpenCode Go (DeepSeek...); claude = Claude Code.",
+        "type": "string",
+        "default": "opencode",
+        "enum": [
+          "opencode",
+          "claude"
+        ]
+      },
+      {
+        "key": "ceoModel",
+        "title": "CEO model",
+        "description": "Claude: opus, sonnet, claude-opus-5-5... (empty = Claude Code default). OpenCode: an OpenCode Go model (empty = opencode-go/deepseek-v4-pro); bare deepseek/kimi/glm/qwen ids get the opencode-go/ prefix.",
+        "type": "string",
+        "default": "",
+        "placeholder": "opus"
+      },
+      {
+        "key": "workerModel",
+        "title": "Worker model",
+        "description": "OpenCode: an OpenCode Go model (opencode-go/deepseek-v4.1-flash, deepseek-v4-pro, kimi-k3.1-pro, glm-5.4, qwen4-max...; `opencode models`); bare deepseek*, kimi*, glm*, qwen* ids are normalized to opencode-go/<id>. Claude: sonnet, haiku, opus or empty (default). OpenCode ids are never passed to Claude; a model that does not fit the chosen agent is replaced by that agent's default.",
+        "type": "string",
+        "default": "opencode-go/deepseek-v4.1-flash",
+        "placeholder": "opencode-go/deepseek-v4.1-flash"
+      },
+      {
+        "key": "maxWorkers",
+        "title": "Parallel workers (max)",
+        "type": "integer",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 8
+      },
+      {
+        "key": "workerAgent",
+        "title": "Worker OpenCode agent",
+        "description": "Primary OpenCode agent the workers run as; it must be allowed to run commands. The kit's `ceo` is not.",
+        "type": "string",
+        "default": "build"
+      },
+      {
+        "key": "localUrl",
+        "title": "Local server address",
+        "description": "OpenAI-compatible endpoint of your own server (vLLM, llama.cpp, Ollama, LM Studio...), with /v1. Its API key is read from CREW_LOCAL_API_KEY or the kit's secret store: run `oc-secrets set CREW_LOCAL_API_KEY` once.",
+        "type": "string",
+        "default": "",
+        "placeholder": "http://192.168.1.20:8000/v1"
+      },
+      {
+        "key": "localModel",
+        "title": "Local server model",
+        "description": "Model id the server expects (as listed by GET /v1/models).",
+        "type": "string",
+        "default": "",
+        "placeholder": "qwen3.8"
+      },
+      {
+        "key": "localContext",
+        "title": "Local server context size",
+        "description": "Context window of the local model in tokens (e.g. 393216). Lets OpenCode compact long sessions in time; 0 = unset.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      },
+      {
+        "key": "localOutput",
+        "title": "Local server output limit",
+        "description": "Maximum output tokens of the local model (e.g. 131072); 0 = min(context, 32768) when the context is set.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ],
+    "panels": [
+      {
+        "id": "crew",
+        "title": "CEO Crew",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "license": "MIT"
+}

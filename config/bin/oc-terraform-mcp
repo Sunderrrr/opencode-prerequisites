@@ -10,8 +10,8 @@ for d in "${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}/libexec" "$HOME/.config
 # macOS has no "timeout": use coreutils (gtimeout) when present, otherwise do not bound the test.
 # Without a bound, a stopped Docker daemon can make the client wait: try Podman first.
 TO=""
-if command -v timeout >/dev/null 2>&1; then TO=timeout
-elif command -v gtimeout >/dev/null 2>&1; then TO=gtimeout
+if command -v timeout >/dev/null 2>&1; then TO="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then TO="gtimeout"
 fi
 
 rt=""; first=""

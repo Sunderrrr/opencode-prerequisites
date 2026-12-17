@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Starts the CEO (Claude Code or OpenCode): it plans, delegates to Orca workers
+# (orca-crew -> orca orchestration worker-start), reviews and validates their work.
+#   orca-ceo [CEO agent arguments...]
+# Variables:
+#   CEO_AGENT   claude (default) | opencode
+#   CEO_MODEL   CEO model: Claude (opus, sonnet...) or OpenCode Go (opencode-go/... or bare
+#               deepseek*, kimi*, glm*, qwen*, gemini*, gpt*, grok*, minimax*, mimo*
+#               -> opencode-go/<id>);
+#               empty = Claude Code default, or opencode-go/deepseek-v4-pro for OpenCode
+#   CREW_AGENT  opencode (default) | claude: the workers' agent
+#   CREW_MODEL  worker model; same id forms as CEO_MODEL; empty = opencode-go/deepseek-v4.1-flash
+#               (OpenCode) or the Claude Code default (Claude)
+#   CREW_WORKER_AGENT  executing OpenCode agent for the workers (build)
+#   CREW_MAX    parallel workers (3)
+#   CREW_WORKTREE  workspace id marker for the worker hook; empty/current derives id:<id> from
+#               ORCA_WORKSPACE_ID (or ORCA_WORKTREE_ID); an explicit value (e.g. id:...) is kept
+#   CREW_PRINT_PROMPT=1  print the CEO prompt and exit (check)
+set -euo pipefail
+dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
+export CEO_AGENT=${CEO_AGENT:-claude}
+export CREW_AGENT=${CREW_AGENT:-opencode}
+case $CEO_AGENT in claude|opencode) ;; *) echo "unknown CEO_AGENT: $CEO_AGENT (claude|opencode)" >&2; exit 2 ;; esac
+case $CREW_AGENT in claude|opencode*) ;; *) echo "unknown CREW_AGENT: $CREW_AGENT (claude|opencode)" >&2; exit 2 ;; esac
+
+is_oc_model() {
+  local m=${1:-}
+  [[ -n $m ]] || return 1
+  [[ $m == */* ]] && return 0
+  case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) return 0 ;; esac
+  return 1
+}
+
+normalize_oc_model() {
+  local m=${1:-}
+  if [[ -n $m && $m != */* ]]; then
+    case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) m=opencode-go/$m ;; esac
+  fi
+  printf '%s' "$m"
+}
+
+CEO_MODEL=${CEO_MODEL:-}
+if [[ $CEO_AGENT == opencode ]]; then
+  if is_oc_model "$CEO_MODEL"; then CEO_MODEL=$(normalize_oc_model "$CEO_MODEL"); else CEO_MODEL=opencode-go/deepseek-v4-pro; fi
+elif is_oc_model "$CEO_MODEL"; then
+  CEO_MODEL=
+fi
+CREW_MODEL=${CREW_MODEL:-}
+if [[ $CREW_AGENT == opencode* ]]; then
+  if is_oc_model "$CREW_MODEL"; then CREW_MODEL=$(normalize_oc_model "$CREW_MODEL"); else CREW_MODEL=opencode-go/deepseek-v4.1-flash; fi
+elif is_oc_model "$CREW_MODEL"; then
+  CREW_MODEL=
+fi
+export CEO_MODEL CREW_MODEL
+export CREW_WORKER_AGENT=${CREW_WORKER_AGENT:-build}
+export CREW_MAX=${CREW_MAX:-3}
+CREW_WORKTREE=${CREW_WORKTREE:-}
+if [[ -z $CREW_WORKTREE || $CREW_WORKTREE == current ]]; then
+  if [[ -n ${ORCA_WORKSPACE_ID:-} ]]; then
+    CREW_WORKTREE=id:$ORCA_WORKSPACE_ID
+  elif [[ -n ${ORCA_WORKTREE_ID:-} ]]; then
+    CREW_WORKTREE=id:$ORCA_WORKTREE_ID
+  else
+    CREW_WORKTREE=current
+  fi
+fi
+export CREW_WORKTREE
+
+# Human name of the AI behind an OpenCode Go model id, for the CEO prompt.
+ai_name() {
+  [[ $1 == crew-local/* ]] && { echo "Local server"; return; }
+  case ${1##*/} in
+    deepseek*) echo DeepSeek ;; gemini*) echo Gemini ;; gpt*) echo ChatGPT ;; grok*) echo Grok ;;
+    kimi*) echo Kimi ;; glm*) echo GLM ;; qwen*) echo Qwen ;; minimax*) echo MiniMax ;; mimo*) echo MiMo ;;
+    claude*) echo Claude ;; *) echo "${1##*/}" ;;
+  esac
+}
+export PATH="$dir/bin:$PATH"
+
+if [[ $CEO_AGENT == claude ]]; then ceo_desc="Claude Code${CEO_MODEL:+, model $CEO_MODEL}"
+else ceo_desc="$(ai_name "$CEO_MODEL") through OpenCode, model $CEO_MODEL"; fi
+if [[ $CREW_AGENT == opencode* ]]; then
+  crew_bin=opencode
+  crew_desc="$(ai_name "$CREW_MODEL") through OpenCode (executing agent $CREW_WORKER_AGENT, opencode-prerequisites kit) on the $CREW_MODEL model"
+  # shellcheck disable=SC2016  # literal Markdown backticks
+  crew_notes='- Name the kit role to play at the top of the brief when it helps: `rust`, `backend`, `frontend`,
+  `qa`, `debugger`, `docs`, `researcher`, `web-researcher`, `security`, `review`, `shell`, `python`,
+  `typescript`... (files `~/.config/opencode/agents/<role>.md`).
+'
+else
+  crew_bin=claude
+  crew_desc="Claude Code${CREW_MODEL:+ on the $CREW_MODEL model}"
+  crew_notes=''
+fi
+
+# AIs the CEO may pick per task (orca-crew --ai).
+# shellcheck disable=SC2016  # literal Markdown backticks
+crew_ais='`deepseek`, `gemini`, `chatgpt`, `grok`, `kimi`, `glm`, `qwen` (through OpenCode Go), `claude` (Claude Code)'
+# shellcheck disable=SC2016  # literal Markdown backticks
+crew_ai_notes='- Strong models (`claude`, `gemini`, `chatgpt`) for hard or delicate work; fast ones (`deepseek`,
+  `qwen`, `glm`) for routine work.
+'
+if [[ -n ${CREW_LOCAL_URL:-} && -n ${CREW_LOCAL_MODEL:-} ]]; then
+  crew_ais+=", \`local\` (your own server, model $CREW_LOCAL_MODEL, free of quota)"
+  # shellcheck disable=SC2016
+  crew_ai_notes+='- Prefer `local` for simple or repetitive tasks: it costs no subscription quota.
+'
+  # shellcheck disable=SC2016
+  relay_note=', CEO Crew stops it and restarts the same brief on the local server under the title
+  "<title> (relay: local server)": follow that new dispatch instead. For the next hour, OpenCode Go
+  tasks go to the local server directly.'
+else
+  # shellcheck disable=SC2016
+  relay_note=', it stops: it is reported to you; use `--ai claude` or report the blocker.'
+fi
+prompt=$(<"$dir/prompts/ceo.md")
+prompt=${prompt//'{{CREW_AIS}}'/$crew_ais}
+prompt=${prompt//'{{CREW_AI_NOTES}}'/$crew_ai_notes}
+prompt=${prompt//'{{RELAY_NOTE}}'/$relay_note}
+prompt=${prompt//'{{CEO_DESC}}'/$ceo_desc}
+prompt=${prompt//'{{CREW_DESC}}'/$crew_desc}
+prompt=${prompt//'{{CREW_NOTES}}'/$crew_notes}
+prompt=${prompt//'{{CREW_MAX}}'/$CREW_MAX}
+if [[ -n ${CREW_PRINT_PROMPT:-} ]]; then printf '%s\n' "$prompt"; exit 0; fi
+
+command -v orca >/dev/null || { echo "orca not found on PATH" >&2; exit 4; }
+command -v "$CEO_AGENT" >/dev/null || { echo "$CEO_AGENT not found on PATH" >&2; exit 4; }
+command -v "$crew_bin" >/dev/null || echo "Warning: $crew_bin not found, workers will not start." >&2
+
+echo "CEO $ceo_desc - workers: $crew_desc (max $CREW_MAX in parallel)"
+if [[ $CEO_AGENT == claude ]]; then
+  args=(--append-system-prompt "$prompt")
+  [[ -n $CEO_MODEL ]] && args+=(--model "$CEO_MODEL")
+  exec claude "${args[@]}" "$@"
+fi
+
+# OpenCode CEO: inline primary agent "crew-ceo" that may run commands (the kit's "ceo"
+# agent has bash: deny and could not run orca-crew).
+# --standalone: private server; otherwise OPENCODE_CONFIG_CONTENT and the terminal env are ignored.
+command -v node >/dev/null || { echo "node not found on PATH" >&2; exit 4; }
+# Local OpenAI-compatible server as CEO (CEO_MODEL=crew-local/<id>): provider "crew-local" from
+# CREW_LOCAL_URL, key from CREW_LOCAL_API_KEY or the kit's secret store (oc-secrets).
+if [[ $CEO_MODEL == crew-local/* ]]; then
+  [[ -n ${CREW_LOCAL_URL:-} ]] || { echo "CREW_LOCAL_URL is not set (local server address)" >&2; exit 2; }
+  if [[ -z ${CREW_LOCAL_API_KEY:-} ]] && command -v oc-secrets >/dev/null; then
+    CREW_LOCAL_API_KEY=$(oc-secrets get CREW_LOCAL_API_KEY 2>/dev/null || true)
+  fi
+  export CREW_LOCAL_API_KEY
+fi
+OPENCODE_CONFIG_CONTENT=$(CREW_PROMPT=$prompt node -e '
+  const m = process.env.CEO_MODEL || ""
+  const n = (v) => { const x = Number(v); return Number.isInteger(x) && x > 0 ? x : 0 }
+  const ctx = n(process.env.CREW_LOCAL_CONTEXT), out = n(process.env.CREW_LOCAL_OUTPUT)
+  const limit = ctx ? { limit: { context: ctx, output: out || Math.min(ctx, 32768) } } : {}
+  const local = m.startsWith("crew-local/") ? { "crew-local": {
+    npm: "@ai-sdk/openai-compatible",
+    name: "CEO Crew local server",
+    options: { baseURL: process.env.CREW_LOCAL_URL, apiKey: "{env:CREW_LOCAL_API_KEY}" },
+    models: { [m.slice("crew-local/".length)]: { name: m.slice("crew-local/".length), ...limit } }
+  } } : null
+  process.stdout.write(JSON.stringify({
+    ...(local ? { provider: local } : {}),
+    default_agent: "crew-ceo",
+    agent: { "crew-ceo": {
+      mode: "primary",
+      description: "CEO Crew: coordinates the Orca workers",
+      prompt: process.env.CREW_PROMPT,
+      model: process.env.CEO_MODEL,
+      permission: { bash: "allow", edit: "allow" }
+    } }
+  }))')
+export OPENCODE_CONFIG_CONTENT
+# Note: with --prompt, the OpenCode TUI can send the message before default_agent is loaded
+# (it then runs as "build"); started without --prompt it opens on crew-ceo.
+exec opencode --standalone "$@"

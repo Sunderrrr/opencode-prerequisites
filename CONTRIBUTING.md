@@ -28,12 +28,13 @@ node scripts/test-android.mjs
 node scripts/test-pentest.mjs
 node scripts/test-agent-wt.mjs
 node scripts/test-new-android.mjs
+node scripts/test-orca.mjs
 
 python3 -m venv /tmp/schema-venv
 /tmp/schema-venv/bin/pip install --quiet 'jsonschema>=4.18'
 /tmp/schema-venv/bin/python scripts/validate-schema.py
 
-shellcheck install.sh uninstall.sh doctor.sh scripts/*.sh config/bin/* \
+shellcheck install.sh uninstall.sh doctor.sh scripts/*.sh config/bin/* integrations/orca/bin/* \
   addons/android/bin/* addons/android/libexec/oc-android/*.sh \
   addons/android/libexec/oc-android/adb-shim
 ```
