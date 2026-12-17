@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ceo-crew",
   "name": "CEO Crew",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Claude Code, DeepSeek, Gemini, ChatGPT, Grok... as CEO or workers, through Orca orchestration (non-Claude AIs run as OpenCode on OpenCode Go).",
   "engines": {
     "orca": ">=1.4.257"
@@ -234,12 +234,37 @@
         "type": "string",
         "default": "",
         "placeholder": "qwen3.8"
+      },
+      {
+        "key": "localContext",
+        "title": "Local server context size",
+        "description": "Context window of the local model in tokens (e.g. 393216). Lets OpenCode compact long sessions in time; 0 = unset.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
+      },
+      {
+        "key": "localOutput",
+        "title": "Local server output limit",
+        "description": "Maximum output tokens of the local model (e.g. 131072); 0 = min(context, 32768) when the context is set.",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0
       }
     ],
     "hooks": [
       {
         "event": "agent.launch.before",
         "onError": "pass"
+      }
+    ],
+    "panels": [
+      {
+        "id": "crew",
+        "title": "CEO Crew",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
       }
     ]
   },

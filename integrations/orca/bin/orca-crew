@@ -5,12 +5,39 @@
 #   deepseek*/kimi*/glm*/qwen*/gemini*/gpt*/grok*/minimax*/mimo* -> opencode-go/<id>; empty = default), CREW_WORKER_AGENT
 #   (executing OpenCode agent, build), CREW_WORKTREE (empty/current derives id:<workspace> from
 #   ORCA_WORKSPACE_ID or ORCA_WORKTREE_ID; an explicit value such as id:... is kept).
+#   orca-crew --ai <name> "title" "brief" picks the AI for this task only: claude, deepseek, gemini,
+#   chatgpt, grok, kimi, glm, qwen (OpenCode Go worker models) or local (CREW_LOCAL_MODEL on
+#   CREW_LOCAL_URL).
+# Local server: CREW_LOCAL_URL, CREW_LOCAL_MODEL, CREW_LOCAL_CONTEXT / CREW_LOCAL_OUTPUT (token
+#   limits, optional). When OpenCode Go hit its usage limit less than CREW_GO_LIMIT_TTL seconds ago
+#   (3600) and a local server is set, OpenCode Go tasks go to the local server instead.
+# Watch: unless CREW_WATCH=0, orca-crew-watch follows the worker in the background (reminds it to
+#   send worker_done, hands the task to the local server if OpenCode Go runs out).
 # Prints Orca's JSON receipt (dispatch id, task id, terminal). Run it from an Orca terminal.
 set -euo pipefail
-[[ $# -ge 2 ]] || { echo "usage: orca-crew <title> <brief|->" >&2; exit 2; }
-title=$1; spec=$2
+dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
 CREW_AGENT=${CREW_AGENT:-opencode}
 CREW_MODEL=${CREW_MODEL:-}
+if [[ ${1:-} == --ai ]]; then
+  [[ $# -ge 2 ]] || { echo "orca-crew: --ai needs a name" >&2; exit 2; }
+  ai=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); shift 2
+  case $ai in
+    claude) CREW_AGENT=claude; CREW_MODEL=${CREW_CLAUDE_MODEL:-} ;;
+    deepseek) CREW_AGENT=opencode; CREW_MODEL=opencode-go/deepseek-v4.1-flash ;;
+    gemini) CREW_AGENT=opencode; CREW_MODEL=opencode-go/gemini-4-argon ;;
+    chatgpt|gpt) CREW_AGENT=opencode; CREW_MODEL=opencode-go/gpt-5.6-luna ;;
+    grok) CREW_AGENT=opencode; CREW_MODEL=opencode-go/grok-4.7 ;;
+    kimi) CREW_AGENT=opencode; CREW_MODEL=opencode-go/kimi-k3 ;;
+    glm) CREW_AGENT=opencode; CREW_MODEL=opencode-go/glm-5.3-flash ;;
+    qwen) CREW_AGENT=opencode; CREW_MODEL=opencode-go/qwen3.8-flash ;;
+    local)
+      [[ -n ${CREW_LOCAL_URL:-} && -n ${CREW_LOCAL_MODEL:-} ]] || { echo "orca-crew: --ai local needs CREW_LOCAL_URL and CREW_LOCAL_MODEL (plugin settings localUrl / localModel)" >&2; exit 2; }
+      CREW_AGENT=opencode; CREW_MODEL=crew-local/$CREW_LOCAL_MODEL ;;
+    *) echo "orca-crew: unknown AI '$ai' (claude, deepseek, gemini, chatgpt, grok, kimi, glm, qwen, local)" >&2; exit 2 ;;
+  esac
+fi
+[[ $# -ge 2 ]] || { echo "usage: orca-crew [--ai <name>] <title> <brief|->" >&2; exit 2; }
+title=$1; spec=$2
 CREW_WORKTREE=${CREW_WORKTREE:-}
 
 is_oc_model() {
@@ -45,12 +72,22 @@ if [[ -z $CREW_WORKTREE || $CREW_WORKTREE == current ]]; then
 fi
 tmp=$(mktemp "${TMPDIR:-/tmp}/orca-crew.XXXXXX")
 marker=
-trap 'rm -f "$tmp" ${marker:+"$marker"}' EXIT
+trap 'rm -f "$tmp" "$tmp.raw" ${marker:+"$marker"}' EXIT
+if [[ $spec == - ]]; then cat > "$tmp.raw"; else printf '%s\n' "$spec" > "$tmp.raw"; fi
 {
-  if [[ $spec == - ]]; then cat; else printf '%s\n' "$spec"; fi
+  cat "$tmp.raw"
   printf '\n---\nYou are an executing worker: do the work yourself, do not delegate to other agents.\n'
   printf 'When done, summarise in a few lines what you changed (files) and what remains uncertain.\n'
 } > "$tmp"
+# OpenCode Go out of quota recently (noted by orca-crew-watch) and a local server set: use it.
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew
+if [[ $CREW_MODEL == opencode-go/* && -n ${CREW_LOCAL_URL:-} && -n ${CREW_LOCAL_MODEL:-} && -f $cache/go-limit ]]; then
+  noted=$(cat "$cache/go-limit" 2>/dev/null || echo 0)
+  if [[ $noted =~ ^[0-9]+$ ]] && (( $(date +%s) - noted < ${CREW_GO_LIMIT_TTL:-3600} )); then
+    echo "orca-crew: OpenCode Go usage limit reached recently, task sent to the local server ($CREW_LOCAL_MODEL)" >&2
+    CREW_MODEL=crew-local/$CREW_LOCAL_MODEL
+  fi
+fi
 args=(orchestration worker-start --agent "$CREW_AGENT" --worktree "$CREW_WORKTREE"
       --task-title "$title" --spec-file "$tmp" --json)
 # A local-server model (crew-local/<id>) only exists in the launch config the plugin's hook
@@ -70,8 +107,10 @@ mkdir -p "$pending"
 marker="$pending/$(date +%s%N)-$$.json"
 if [[ $CREW_AGENT == opencode* ]]; then
   if [[ -n $local_model ]]; then
-    printf '{"kind":"opencode","worktree":"%s","agent":"%s","model":"%s","localUrl":"%s"}\n' \
-      "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" "$local_model" "$CREW_LOCAL_URL" > "$marker"
+    ctx=${CREW_LOCAL_CONTEXT:-0}; out=${CREW_LOCAL_OUTPUT:-0}
+    [[ $ctx =~ ^[0-9]+$ ]] || ctx=0; [[ $out =~ ^[0-9]+$ ]] || out=0
+    printf '{"kind":"opencode","worktree":"%s","agent":"%s","model":"%s","localUrl":"%s","context":%s,"output":%s}\n' \
+      "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" "$local_model" "$CREW_LOCAL_URL" "$ctx" "$out" > "$marker"
   else
     # Orca does not hand --model to OpenCode (the worker would run on the kit's default model):
     # the hook writes this model into the launch config.
@@ -80,4 +119,16 @@ if [[ $CREW_AGENT == opencode* ]]; then
 else
   printf '{"kind":"claude","worktree":"%s"}\n' "$CREW_WORKTREE" > "$marker"
 fi
-orca "${args[@]}"
+receipt=$(orca "${args[@]}") || { rc=$?; printf '%s\n' "$receipt"; exit "$rc"; }
+printf '%s\n' "$receipt"
+# Background watcher: worker_done reminders and the local-server relay (see orca-crew-watch).
+if [[ ${CREW_WATCH:-1} != 0 ]]; then
+  dispatch=$(printf '%s' "$receipt" | grep -o '"dispatchId":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+  if [[ -n $dispatch ]] && [[ -x $dir/bin/orca-crew-watch ]]; then
+    mkdir -p "$cache/watch"
+    cp "$tmp.raw" "$cache/watch/$dispatch.spec"
+    CREW_MODEL=$CREW_MODEL CREW_AGENT=$CREW_AGENT nohup "$dir/bin/orca-crew-watch" "$dispatch" "$title" \
+      "$cache/watch/$dispatch.spec" >> "$cache/watch/$dispatch.log" 2>&1 < /dev/null &
+    disown || true
+  fi
+fi

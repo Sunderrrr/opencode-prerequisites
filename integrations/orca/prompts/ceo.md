@@ -26,6 +26,17 @@ tests, docs) goes to a worker: it saves your quota.
 5. Stop a stuck worker: `orca orchestration worker-stop --dispatch <dispatchId>`.
 If Orca's `orchestration` skill is available, follow it for the details.
 
+## Choosing the AI for one task
+
+`orca-crew --ai <name> "<title>" "<brief>"` overrides the default workers for that task only.
+Available: {{CREW_AIS}}.
+{{CREW_AI_NOTES}}Without `--ai`, the task goes to the default workers above.
+
+## Supervision done for you
+
+- A worker that goes idle without reporting gets reminded to send its `worker_done` (twice at most).
+- If an OpenCode Go worker hits the Go usage limit{{RELAY_NOTE}}
+
 ## Quality control
 
 - Review every delivery (diff, files) before accepting it; run the test command yourself.

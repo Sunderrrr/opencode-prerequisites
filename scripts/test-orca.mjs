@@ -37,8 +37,8 @@ const xdgCache = path.join(tmp, "xdg-cache")
 process.env.XDG_CACHE_HOME = xdgCache
 const pending = path.join(xdgCache, "ceo-crew", "pending")
 const legacyPending = path.join(home, ".cache", "ceo-crew", "pending")
-const { default: activate, deactivate } = await import(pathToFileURL(path.join(DIR, m.main)).href)
-const commands = {}; const hooks = {}; const calls = []; const logs = []
+const { default: activate, deactivate, crewStatus } = await import(pathToFileURL(path.join(DIR, m.main)).href)
+const commands = {}; const hooks = {}; const panelHandlers = {}; const calls = []; const logs = []
 let settingsValue = {}
 let settingsThrow = false
 let failTerminalCreate = false
@@ -48,6 +48,7 @@ let workspaceListValue = { workspaces: [{ ...ws, id: "other::/q", name: "other" 
 const orca = {
   commands: { register: (id, fn) => { commands[id] = fn; return { dispose() { delete commands[id] } } } },
   hooks: { on: (name, fn) => { hooks[name] = fn; return { dispose() { delete hooks[name] } } } },
+  panels: { handle: (name, fn) => { panelHandlers[name] = fn; return { dispose() { delete panelHandlers[name] } } } },
   settings: { get: async () => { if (settingsThrow) throw new Error("settings unavailable"); return settingsValue } },
   log: (message) => { logs.push(String(message)) },
   host: {
@@ -152,6 +153,10 @@ const launch = async (id, settings = {}) => {
   const c = await launch("crew.launchCeo", { ceoAi: "claude", crewAi: "local", localUrl: "http://10.0.0.5:8000/v1", localModel: "qwen3.8" })
   check("local server workers: crew-local model and the server address passed to the CEO terminal",
     c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='crew-local/qwen3.8'") && c.includes("CREW_LOCAL_URL='http://10.0.0.5:8000/v1'") && c.includes("CREW_LOCAL_MODEL='qwen3.8'"), c)
+  {
+    const c2 = await launch("crew.launchCeo", { crewAi: "local", localUrl: "http://10.0.0.5:8000/v1", localModel: "q", localContext: 393216, localOutput: 131072 })
+    check("settings localContext / localOutput reach the CEO terminal", c2.includes("CREW_LOCAL_CONTEXT='393216'") && c2.includes("CREW_LOCAL_OUTPUT='131072'"), c2)
+  }
   check("local server: terminal title names it", calls.find((x) => x.method === "terminal.create")?.params.title === "CEO Claude → Local server")
 }
 {
@@ -516,6 +521,7 @@ const mark = (name, data, ageMs = 0) => {
   const orca2 = {
     commands: { register: () => ({ dispose() {} }) },
     hooks: { on: (name, fn) => { hooks2[name] = fn; return { dispose() {} } } },
+    panels: { handle: () => ({ dispose() {} }) },
     settings: { get: async () => ({}) },
     log: () => {},
     host: {
@@ -567,6 +573,10 @@ const mark = (name, data, ageMs = 0) => {
     prov.options?.baseURL === "http://10.0.0.5:8000/v1" && prov.models?.["qwen3.8"], JSON.stringify(cfg))
   check("hook: the API key is referenced, never written into the config", prov?.options?.apiKey === "{env:CREW_LOCAL_API_KEY}" && !JSON.stringify(cfg).includes("test-key"))
   check("hook: the launch keeps the key in its environment", r.passed?.env?.CREW_LOCAL_API_KEY === "test-key")
+  mark("lim.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build", model: "crew-local/qwen3.8", localUrl: "http://10.0.0.5:8000/v1", context: 393216, output: 131072 })
+  const rl = await run(ev("opencode"))
+  const lim = JSON.parse(rl.passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}").provider?.["crew-local"]?.models?.["qwen3.8"]?.limit
+  check("hook: local worker model gets the token limits from the marker", lim?.context === 393216 && lim?.output === 131072, JSON.stringify(lim))
   check("hook: --standalone kept once when Orca already passes it", (r.passed?.command.match(/--standalone/g) || []).length === 1, r.passed?.command)
   mark("bare.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build", model: "crew-local/qwen3.8", localUrl: "http://10.0.0.5:8000/v1" })
   const rb = await run({ ...ev("opencode"), command: "opencode", env: { A: "1", CREW_LOCAL_API_KEY: "test-key" } })
@@ -582,8 +592,47 @@ const mark = (name, data, ageMs = 0) => {
   check("hook: OpenCode Go workers get no local provider", !cfg2.provider && !cfg2.model && !("CREW_LOCAL_API_KEY" in (r2.passed?.env ?? {})), JSON.stringify(cfg2))
   fs.rmSync(pending, { recursive: true, force: true })
 }
+// --- sidebar panel ---
+{
+  check("manifest: CEO Crew sidebar panel (components)", m.contributes.panels?.some((p) => p.id === "crew" && p.entry === "src/panel.tsx" && p.ui === "components" && fs.existsSync(path.join(DIR, p.entry))))
+  check("panel handlers registered", ["crew.status", "crew.stop", "crew.show"].every((n) => typeof panelHandlers[n] === "function"))
+  let err = ""
+  try { await panelHandlers["crew.stop"]({ dispatch: "ctx_1; rm -rf /" }) } catch (e) { err = e.code }
+  check("panel: crew.stop refuses a malformed dispatch id", err === "invalid_params")
+  err = ""
+  try { await panelHandlers["crew.show"]({ terminal: "--help" }) } catch (e) { err = e.code }
+  check("panel: crew.show refuses a malformed terminal handle", err === "invalid_params")
+  const xdg = path.join(tmp, "xdg"); const wdir = path.join(xdg, "ceo-crew", "watch"); fs.mkdirSync(wdir, { recursive: true })
+  fs.writeFileSync(path.join(wdir, "ctx_a.log"), '10:00:00 ctx_a watching "Fix login" (opencode-go/gemini-4-argon)\n')
+  fs.writeFileSync(path.join(wdir, "ctx_b.log"), '10:01:00 ctx_b watching "Fix login (relay: local server)" (crew-local/qwen4-35b)\n')
+  fs.writeFileSync(path.join(wdir, "ctx_c.log"), '10:02:00 ctx_c watching "Docs" (default model)\n')
+  fs.writeFileSync(path.join(xdg, "ceo-crew", "go-limit"), "1797470000\n")
+  const fakeCli = async (args) => {
+    const a = args.join(" ")
+    if (a.startsWith("orchestration worker-list")) return JSON.stringify({ ok: true, result: { workers: [
+      { dispatchId: "ctx_a", state: "stopped", liveness: "exited", terminal: "term_a" },
+      { dispatchId: "ctx_b", state: "ready", liveness: "live", terminal: "term_b" }] } })
+    if (a.startsWith("orchestration inbox")) return JSON.stringify({ ok: true, result: { messages: [
+      { type: "escalation", body: "stopped", payload: { dispatchId: "ctx_a" } },
+      { type: "worker_done", body: "Fixed in auth.ts", payload: { dispatchId: "ctx_b" } }] } })
+    if (a.startsWith("orchestration worker-show --dispatch ctx_b")) return "ctx_b state=ready stage=input_accepted liveness=live activity=working\n"
+    throw new Error("unexpected " + a)
+  }
+  const prevXdg = process.env.XDG_CACHE_HOME; process.env.XDG_CACHE_HOME = xdg
+  const st = await crewStatus({ localUrl: "https://x/v1", localModel: "qwen4-35b" }, fakeCli)
+  if (prevXdg === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = prevXdg
+  const by = Object.fromEntries(st.workers.map((w) => [w.dispatch, w]))
+  check("panel status: workers from the watch logs with title, AI and model",
+    by.ctx_a?.title === "Fix login" && by.ctx_a.ai === "Gemini" && by.ctx_a.model === "opencode-go/gemini-4-argon" && by.ctx_c?.ai === "Claude" && by.ctx_c.model === "", JSON.stringify(st.workers))
+  check("panel status: Orca state, live activity and the worker_done report", by.ctx_b?.state === "ready" && by.ctx_b.activity === "working" && by.ctx_b.report === "Fixed in auth.ts" && by.ctx_a.state === "stopped" && by.ctx_a.activity === "", JSON.stringify(by.ctx_b))
+  check("panel status: relay flagged, local AI named", by.ctx_b.relay === true && by.ctx_b.ai === "Local server" && by.ctx_a.relay === false)
+  check("panel status: the replaced worker says it was handed to the local server", /handed to the local server/.test(by.ctx_a.report), by.ctx_a.report)
+  check("panel status: Go limit time and local server", st.goLimitAt === 1797470000 && st.local.model === "qwen4-35b")
+  const empty = await crewStatus({}, async () => { throw new Error("orca down") })
+  check("panel status: Orca unreachable still answers", Array.isArray(empty.workers))
+}
 deactivate()
-check("worker: deactivate disposes everything", Object.keys(commands).length === 0 && Object.keys(hooks).length === 0)
+check("worker: deactivate disposes everything", Object.keys(commands).length === 0 && Object.keys(hooks).length === 0 && Object.keys(panelHandlers).length === 0)
 
 // --- orca-crew and orca-ceo with fake CLIs ---
 const fakeBin = path.join(tmp, "bin"); fs.mkdirSync(fakeBin)
@@ -603,7 +652,7 @@ printf '%s\\n' "$@" > "${log}.opencode"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "${log}.occfg"
 printf '%s' "\${CREW_LOCAL_API_KEY:-}" > "${log}.key"
 `, { mode: 0o755 })
-const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, ORCA_WORKSPACE_ID: "ws-1", ORCA_WORKTREE_ID: "wt-legacy" }
+const env = { ...process.env, CREW_WATCH: "0", HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, ORCA_WORKSPACE_ID: "ws-1", ORCA_WORKTREE_ID: "wt-legacy" }
 delete env.XDG_CACHE_HOME
 const scriptPending = path.join(home, ".cache", "ceo-crew", "pending")
 const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { env, input, encoding: "utf8" })
@@ -742,7 +791,7 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "claude", CEO_MODEL: "deepseek-v4-pro", CREW_AGENT: "claude", CREW_MODEL: "qwen4-max" }, encoding: "utf8" })
   const args = fs.readFileSync(`${log}.claude`, "utf8")
   check("orca-ceo: unprefixed OpenCode ids are dropped for Claude agents",
-    r.status === 0 && !args.includes("--model") && !args.includes("deepseek") && !args.includes("qwen4-max"), args.slice(0, 500))
+    r.status === 0 && !args.includes("--model") && !args.includes("deepseek-v4-pro") && !args.includes("qwen4-max"), args.slice(0, 500))
 }
 {
   const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_WORKTREE: "id:explicit" }, encoding: "utf8" })
@@ -801,6 +850,123 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   const cfg = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8") || "{}")
   check("orca-ceo: ChatGPT CEO (bare gpt id) through OpenCode Go", r.status === 0 && cfg.agent?.["crew-ceo"]?.model === "opencode-go/gpt-6-luna" &&
     /ChatGPT through OpenCode/.test(cfg.agent["crew-ceo"].prompt) && !cfg.provider, JSON.stringify(cfg).slice(0, 300))
+}
+
+// --- orca-crew --ai, OpenCode Go limit preflight, local limits ---
+{
+  const cases = [["gemini", "opencode-go/gemini-4-argon"], ["chatgpt", "opencode-go/gpt-5.6-luna"], ["grok", "opencode-go/grok-4.7"], ["Qwen", "opencode-go/qwen3.8-flash"]]
+  for (const [ai, model] of cases) {
+    const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", ai, "T", "b"], { env: { ...env, CREW_AGENT: "claude", CREW_MODEL: "haiku" }, encoding: "utf8" })
+    const args = fs.readFileSync(log, "utf8").split("\n")
+    check(`orca-crew --ai ${ai}: OpenCode worker on ${model}`, r.status === 0 && args[args.indexOf("--agent") + 1] === "opencode" && args[args.indexOf("--model") + 1] === model, r.stderr + args.join(" "))
+  }
+  const rc = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "claude", "T", "b"], { env: { ...env, CREW_AGENT: "opencode", CREW_CLAUDE_MODEL: "sonnet" }, encoding: "utf8" })
+  const argsc = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew --ai claude: Claude worker with CREW_CLAUDE_MODEL", rc.status === 0 && argsc[argsc.indexOf("--agent") + 1] === "claude" && argsc[argsc.indexOf("--model") + 1] === "sonnet", argsc.join(" "))
+  const rl = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "local", "T", "b"], { env: { ...env, CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen4-35b", CREW_LOCAL_CONTEXT: "393216", CREW_LOCAL_OUTPUT: "131072" }, encoding: "utf8" })
+  const mk = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew --ai local: local model and token limits in the marker", rl.status === 0 && mk.model === "crew-local/qwen4-35b" && mk.context === 393216 && mk.output === 131072, JSON.stringify(mk))
+  const rn = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "local", "T", "b"], { env: { ...env, CREW_LOCAL_URL: "", CREW_LOCAL_MODEL: "" }, encoding: "utf8" })
+  check("orca-crew --ai local without a server: exits 2", rn.status === 2 && /CREW_LOCAL_URL/.test(rn.stderr), rn.stderr)
+  const ru = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "nope", "T", "b"], { env, encoding: "utf8" })
+  check("orca-crew --ai unknown: exits 2 with the list", ru.status === 2 && /gemini/.test(ru.stderr), ru.stderr)
+  const cacheDir = path.join(home, ".cache", "ceo-crew")
+  fs.mkdirSync(cacheDir, { recursive: true })
+  fs.writeFileSync(path.join(cacheDir, "go-limit"), String(Math.floor(Date.now() / 1000) - 60))
+  const rp = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "gemini", "T", "b"], { env: { ...env, CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen4-35b" }, encoding: "utf8" })
+  const argsp = fs.readFileSync(log, "utf8").split("\n")
+  const mkp = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: Go limit noted a minute ago sends the task to the local server", rp.status === 0 && !argsp.includes("--model") && mkp.model === "crew-local/qwen4-35b" && /usage limit/.test(rp.stderr), rp.stderr + JSON.stringify(mkp))
+  const rq = spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "gemini", "T", "b"], { env, encoding: "utf8" })
+  const argsq = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: Go limit without a local server keeps the OpenCode Go model", rq.status === 0 && argsq[argsq.indexOf("--model") + 1] === "opencode-go/gemini-4-argon")
+  fs.writeFileSync(path.join(cacheDir, "go-limit"), String(Math.floor(Date.now() / 1000) - 7200))
+  spawnSync(path.join(DIR, "bin", "orca-crew"), ["--ai", "gemini", "T", "b"], { env: { ...env, CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen4-35b" }, encoding: "utf8" })
+  const argsr = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: an old Go limit note (2 h) is ignored", argsr[argsr.indexOf("--model") + 1] === "opencode-go/gemini-4-argon")
+  fs.rmSync(path.join(cacheDir, "go-limit"))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "crew-local/qwen3.8", CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen3.8", CREW_LOCAL_CONTEXT: "393216", CREW_AGENT: "claude" }, encoding: "utf8" })
+  const cfg = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8") || "{}")
+  const lim = cfg.provider?.["crew-local"]?.models?.["qwen3.8"]?.limit
+  check("orca-ceo: local CEO model gets the context limit (output defaults to 32768)", r.status === 0 && lim?.context === 393216 && lim?.output === 32768, JSON.stringify(lim))
+  const pr = cfg.agent?.["crew-ceo"]?.prompt ?? ""
+  check("orca-ceo: prompt lists the per-task AIs, local included, and the relay", /orca-crew --ai/.test(pr) && /`local` \(your own server, model qwen3\.8/.test(pr) && /relay: local server/.test(pr), pr.slice(0, 200))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CREW_PRINT_PROMPT: "1", CREW_LOCAL_URL: "", CREW_LOCAL_MODEL: "" }, encoding: "utf8" })
+  check("orca-ceo: without a local server, no `local` AI and no relay promise", r.status === 0 && !/`local`/.test(r.stdout) && /it is reported to you/.test(r.stdout))
+}
+
+// --- orca-crew-watch with a scripted orca ---
+{
+  const W = path.join(tmp, "watch"); fs.mkdirSync(W, { recursive: true })
+  const wbin = path.join(W, "bin"); fs.mkdirSync(wbin)
+  fs.writeFileSync(path.join(wbin, "orca"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${W}/calls"
+case "$1 $2" in
+  "orchestration worker-show")
+    if [[ " $* " == *" --json "* ]]; then echo '{"ok":true,"result":{"terminal":"term_w1"}}'
+    else n=$(cat "${W}/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "${W}/n"; sed -n "\${n}p" "${W}/show"; fi ;;
+  "orchestration worker-read") cat "${W}/read" 2>/dev/null ;;
+  "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"ctx_relay"}}' ;;
+  *) echo '{"ok":true}' ;;
+esac
+`, { mode: 0o755 })
+  const wenv = { ...env, PATH: `${wbin}:${env.PATH}`, CREW_WATCH_INTERVAL: "0", CREW_WATCH_IDLE: "2", CREW_WATCH_MAX: "30", CREW_WATCH: "0" }
+  const reset = (show, read = "") => {
+    for (const f of ["calls", "n"]) fs.rmSync(path.join(W, f), { force: true })
+    fs.writeFileSync(path.join(W, "show"), show.join("\n") + "\n"); fs.writeFileSync(path.join(W, "read"), read)
+    fs.writeFileSync(path.join(W, "brief"), "Do X\n")
+  }
+  const watch = (extra = {}) => spawnSync(path.join(DIR, "bin", "orca-crew-watch"), ["ctx_1", "Task X", path.join(W, "brief")], { env: { ...wenv, ...extra }, encoding: "utf8", timeout: 20000 })
+  const idle = "ctx_1 state=ready stage=input_accepted liveness=live activity=idle"
+  const busy = "ctx_1 state=ready stage=input_accepted liveness=live activity=working"
+  reset([busy, idle, idle, idle, idle, idle, idle, idle, idle, "ctx_1 state=succeeded stage=settled"])
+  let r = watch({ CREW_MODEL: "opencode-go/gemini-4-argon" })
+  let calls = fs.readFileSync(path.join(W, "calls"), "utf8")
+  const sends = calls.split("\n").filter((l) => l.startsWith("terminal send"))
+  check("watch: idle worker reminded twice at most, on its own terminal", r.status === 0 && sends.length === 2 && sends.every((l) => l.includes("--terminal term_w1") && l.includes("worker_done")), calls)
+  check("watch: stops once the worker settles and removes the brief copy", /settled: succeeded/.test(r.stdout) && !fs.existsSync(path.join(W, "brief")), r.stdout)
+  reset([busy, busy, busy, "ctx_1 state=succeeded stage=settled"])
+  r = watch({ CREW_MODEL: "opencode-go/gemini-4-argon" })
+  calls = fs.readFileSync(path.join(W, "calls"), "utf8")
+  check("watch: a busy worker is never reminded", !calls.includes("terminal send"), calls)
+  const cacheDir = path.join(home, ".cache", "ceo-crew")
+  fs.rmSync(path.join(cacheDir, "go-limit"), { force: true })
+  reset([busy, busy, busy], "...\n┃ OpenCode Go monthly usage limit reached\n")
+  r = watch({ CREW_MODEL: "opencode-go/gemini-4-argon", CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen4-35b" })
+  calls = fs.readFileSync(path.join(W, "calls"), "utf8")
+  const start = calls.split("\n").find((l) => l.startsWith("orchestration worker-start")) ?? ""
+  const mk = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8").trim() || "{}")
+  check("watch: Go limit noted in the cache", fs.existsSync(path.join(cacheDir, "go-limit")))
+  check("watch: Go limit stops the worker and restarts the brief on the local server",
+    calls.includes("orchestration worker-stop --dispatch ctx_1") && start.includes("--task-title Task X (relay: local server)") && !start.includes("--model"), calls)
+  fs.rmSync(path.join(cacheDir, "go-limit"), { force: true })
+  reset([busy, busy, "ctx_1 state=succeeded stage=settled"], "OpenCode Go monthly usage limit reached\n")
+  r = watch({ CREW_MODEL: "opencode-go/gemini-4-argon", CREW_LOCAL_URL: "", CREW_LOCAL_MODEL: "" })
+  calls = fs.readFileSync(path.join(W, "calls"), "utf8")
+  check("watch: Go limit without a local server: noted, no stop, no relay", fs.existsSync(path.join(cacheDir, "go-limit")) && !calls.includes("worker-stop") && !calls.includes("worker-start"), calls)
+  fs.rmSync(path.join(cacheDir, "go-limit"), { force: true })
+  reset([busy, busy, "ctx_1 state=succeeded stage=settled"], "OpenCode Go monthly usage limit reached\n")
+  r = watch({ CREW_MODEL: "crew-local/qwen4-35b", CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_MODEL: "qwen4-35b" })
+  calls = fs.readFileSync(path.join(W, "calls"), "utf8")
+  check("watch: a local-server worker is never relayed", !calls.includes("worker-stop") && !fs.existsSync(path.join(cacheDir, "go-limit")), calls)
+}
+{
+  // orca-crew starts the watcher in the background when the receipt has a dispatch id
+  const W = path.join(tmp, "watch2"); fs.mkdirSync(path.join(W, "bin"), { recursive: true })
+  fs.writeFileSync(path.join(W, "bin", "orca"), `#!/usr/bin/env bash
+case "$1 $2" in "orchestration worker-start") echo '{"ok":true,"result":{"dispatchId":"ctx_bg"}}' ;; *) echo 'ctx_bg state=succeeded stage=settled' ;; esac
+`, { mode: 0o755 })
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "Brief body"], { env: { ...env, PATH: `${path.join(W, "bin")}:${env.PATH}`, CREW_WATCH: "1", CREW_WATCH_INTERVAL: "0" }, encoding: "utf8" })
+  const wlog = path.join(home, ".cache", "ceo-crew", "watch", "ctx_bg.log")
+  let seen = false
+  for (let i = 0; i < 50 && !seen; i++) { seen = fs.existsSync(wlog) && /settled/.test(fs.readFileSync(wlog, "utf8")); if (!seen) spawnSync("sleep", ["0.1"]) }
+  check("orca-crew: starts orca-crew-watch for the new dispatch", r.status === 0 && seen, fs.existsSync(wlog) ? fs.readFileSync(wlog, "utf8") : "no log")
+  const r0 = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, PATH: `${path.join(W, "bin")}:${env.PATH}`, CREW_WATCH: "0" }, encoding: "utf8" })
+  check("orca-crew: CREW_WATCH=0 starts no watcher", r0.status === 0)
 }
 
 fs.rmSync(tmp, { recursive: true, force: true })

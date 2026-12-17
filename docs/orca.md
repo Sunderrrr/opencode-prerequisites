@@ -116,6 +116,8 @@ Any OpenAI-compatible server can lead or work: choose **Local server** in `ceoAi
 set `localUrl` (with `/v1`, for example `http://192.168.1.20:8000/v1`) and `localModel` (the id
 the server lists in `GET /v1/models`, for example `qwen3.8`). It becomes the OpenCode provider
 `crew-local` (`@ai-sdk/openai-compatible`), model `crew-local/<localModel>`.
+`localContext` and `localOutput` (tokens, optional) become the model's `limit`, so OpenCode compacts
+long sessions in time.
 
 The API key never goes into a config file. Store it once with the kit's secret store:
 
@@ -132,6 +134,34 @@ only exists in the launch config: the model and the address travel in the launch
 
 The server must be reachable from this machine (same network, VPN or tunnel) and must support
 tool calls for workers: a worker reports back with `orca orchestration` commands.
+
+## Choosing the AI per task
+
+`orca-crew --ai <name> "<title>" "<brief>"` overrides the default workers for one task: `claude`
+(model `CREW_CLAUDE_MODEL`), `deepseek`, `gemini`, `chatgpt`, `grok`, `kimi`, `glm`, `qwen` (their
+worker models in the table above) or `local`. The CEO prompt lists them, with `local` only when a
+local server is set, and tells the CEO to keep `local` for routine work since it costs no quota.
+
+## Supervision: reminders and the local-server relay
+
+Unless `CREW_WATCH=0`, `orca-crew` starts `orca-crew-watch` in the background for each worker
+(log: `~/.cache/ceo-crew/watch/<dispatchId>.log`). Every 10 s it reads `worker-show`:
+
+- A worker idle for about 40 s without having settled is reminded, in its own terminal, to send its
+  `worker_done` or to ask if it is blocked (twice at most; not while it waits on a person).
+- An OpenCode Go worker whose screen shows "usage limit reached": the time goes into
+  `~/.cache/ceo-crew/go-limit`; with a local server set, the worker is stopped and the same brief
+  restarted on it as "<title> (relay: local server)". For the next hour (`CREW_GO_LIMIT_TTL`),
+  `orca-crew` sends OpenCode Go tasks straight to the local server.
+
+The watcher stops when the worker settles, or after two hours (`CREW_WATCH_MAX`).
+
+## Sidebar panel
+
+The **CEO Crew** panel lists the last 12 workers `orca-crew` started: title, AI and model, state
+(working, idle, done, stopped), the `worker_done` report, and buttons to show the worker's terminal
+or stop it. It warns when OpenCode Go ran out and shows the local server in use. It reads the
+watch logs and `orca orchestration worker-list` / `inbox` / `worker-show`.
 
 ## Claude Code as workers
 
@@ -194,7 +224,7 @@ reach the wrong mailbox.
 
 - `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations),
   hook (workspace binding, config merge, settings and consent failures, XDG cache) with a fake
-  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (133 checks, no Orca
+  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (168 checks, no Orca
   needed).
 - Checked by hand on Orca 1.4.258 / OpenCode 2.2.7 (Linux), brief "run `uname -r`, change no file":
   - Claude → DeepSeek: a Claude Code CEO (haiku, `-p`) started the worker with `orca-crew`, the

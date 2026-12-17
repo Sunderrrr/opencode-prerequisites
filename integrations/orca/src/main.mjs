@@ -47,14 +47,17 @@ const AIS = {
 const LOCAL_PROVIDER = 'crew-local'
 const LOCAL_KEY_ENV = 'CREW_LOCAL_API_KEY'
 const isLocalModel = (m) => String(m || '').startsWith(LOCAL_PROVIDER + '/')
-function localProviderConfig(url, model) {
+// Token limits (settings localContext / localOutput) tell OpenCode when to compact; 0 = unset.
+const posInt = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : 0 }
+function localProviderConfig(url, model, context = 0, output = 0) {
   const id = String(model || '').replace(LOCAL_PROVIDER + '/', '')
+  const limit = posInt(context) ? { limit: { context: posInt(context), output: posInt(output) || Math.min(posInt(context), 32768) } } : {}
   return {
     [LOCAL_PROVIDER]: {
       npm: '@ai-sdk/openai-compatible',
       name: 'CEO Crew local server',
       options: { baseURL: url, apiKey: `{env:${LOCAL_KEY_ENV}}` },
-      models: { [id]: { name: id } }
+      models: { [id]: { name: id, ...limit } }
     }
   }
 }
@@ -67,6 +70,68 @@ function readLocalKey(env) {
     execFile(bin, ['get', LOCAL_KEY_ENV], { timeout: 1200 }, (err, out) => done(err ? '' : String(out).trim()))
   }))
 }
+// --- Sidebar panel data: workers started by orca-crew (logs of orca-crew-watch) ---
+const crewCache = () => join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'ceo-crew')
+function orcaCli(args, timeout = 5000) {
+  const local = join(homedir(), '.local', 'bin', 'orca')
+  return stat(local).then(() => local, () => 'orca').then((bin) => new Promise((done, fail) => {
+    // The plugin host runs as Electron-as-Node: the orca CLI (Electron too) must not inherit that.
+    const env = { ...process.env }
+    for (const k of Object.keys(env)) if (k === 'ELECTRON_RUN_AS_NODE' || k.startsWith('NODE_CHANNEL_')) delete env[k]
+    execFile(bin, args, { timeout, env, maxBuffer: 4 << 20 }, (err, out, errOut) => (err ? fail(Object.assign(err, { message: `${err.message.split('\n')[0]}: ${String(out || errOut).slice(0, 300)}` })) : done(String(out))))
+  }))
+}
+const field = (line, key) => (String(line).match(new RegExp(`${key}=(\\S+)`)) || [])[1] || ''
+export async function crewStatus(settingsValue, cli = orcaCli, limit = 12, log = () => {}) {
+  const dir = join(crewCache(), 'watch')
+  let logs = []
+  try {
+    const names = (await readdir(dir)).filter((n) => n.endsWith('.log'))
+    logs = await Promise.all(names.map(async (n) => {
+      const file = join(dir, n)
+      const [text, st] = await Promise.all([readFile(file, 'utf8'), stat(file)])
+      const first = text.split('\n').find((l) => l.includes(' watching ')) || ''
+      const m = first.match(/watching "(.*)" \((.*)\)$/) || []
+      return { dispatch: n.slice(0, -4), title: m[1] || n.slice(0, -4), model: m[2] === 'default model' ? '' : (m[2] || ''), at: st.mtimeMs }
+    }))
+  } catch {}
+  logs.sort((a, b) => b.at - a.at)
+  logs = logs.slice(0, limit)
+  let listed = []
+  try { listed = JSON.parse(await cli(['orchestration', 'worker-list', '--json'])).result?.workers || [] } catch (e) { log(`panel: worker-list failed: ${e.message}`) }
+  const byId = new Map(listed.map((w) => [w.dispatchId, w]))
+  let reports = new Map()
+  try {
+    const msgs = JSON.parse(await cli(['orchestration', 'inbox', '--json'])).result
+    for (const m of (Array.isArray(msgs) ? msgs : msgs?.messages || [])) {
+      const d = m?.payload?.dispatchId
+      if (d && (m.type === 'worker_done' || !reports.has(d))) reports.set(d, String(m.body || m.subject || '').slice(0, 300))
+    }
+  } catch {}
+  const workers = await Promise.all(logs.map(async (l) => {
+    const w = byId.get(l.dispatch) || {}
+    let activity = ''
+    if (w.liveness === 'live') {
+      try { activity = field((await cli(['orchestration', 'worker-show', '--dispatch', l.dispatch])).split('\n')[0], 'activity') } catch {}
+    }
+    const isLocal = isLocalModel(l.model)
+    return {
+      dispatch: l.dispatch, title: l.title, model: l.model,
+      ai: l.model ? (l.model.includes('/') ? aiName('opencode', l.model) : 'Claude') : 'Claude',
+      state: w.state || '', liveness: w.liveness || '', activity, terminal: w.terminal || '',
+      report: reports.get(l.dispatch) || '', relay: isLocal && / \(relay: local server\)$/.test(l.title), at: l.at
+    }
+  }))
+  // A worker replaced by a relay: say so instead of Orca's "ended its turn" escalation.
+  const titles = new Set(workers.map((w) => w.title))
+  for (const w of workers) {
+    if (!w.relay && titles.has(`${w.title} (relay: local server)`)) w.report = 'OpenCode Go usage limit reached: handed to the local server.'
+  }
+  let goLimitAt = 0
+  try { goLimitAt = Number((await readFile(join(crewCache(), 'go-limit'), 'utf8')).trim()) || 0 } catch {}
+  return { workers, goLimitAt, local: { url: settingsValue.localUrl || '', model: settingsValue.localModel || '' } }
+}
+
 const AI_BY_PREFIX = [
   [/^deepseek/i, 'DeepSeek'], [/^gemini/i, 'Gemini'], [/^gpt/i, 'ChatGPT'], [/^grok/i, 'Grok'],
   [/^kimi/i, 'Kimi'], [/^glm/i, 'GLM'], [/^qwen/i, 'Qwen'], [/^minimax/i, 'MiniMax'], [/^mimo/i, 'MiMo'],
@@ -229,7 +294,9 @@ async function settings(orca) {
     maxWorkers: Number(s.maxWorkers) || 3,
     workerAgent: typeof s.workerAgent === 'string' && s.workerAgent.trim() ? s.workerAgent.trim() : 'build',
     localUrl: typeof s.localUrl === 'string' ? s.localUrl.trim() : '',
-    localModel: typeof s.localModel === 'string' ? s.localModel.trim() : ''
+    localModel: typeof s.localModel === 'string' ? s.localModel.trim() : '',
+    localContext: posInt(s.localContext),
+    localOutput: posInt(s.localOutput)
   }
 }
 
@@ -280,7 +347,9 @@ async function launchCeo(orca, override = {}) {
     CREW_WORKER_AGENT: s.workerAgent,
     CREW_MAX: s.maxWorkers,
     CREW_LOCAL_URL: s.localUrl,
-    CREW_LOCAL_MODEL: s.localModel
+    CREW_LOCAL_MODEL: s.localModel,
+    CREW_LOCAL_CONTEXT: String(s.localContext || ''),
+    CREW_LOCAL_OUTPUT: String(s.localOutput || '')
   }
   const command =
     Object.entries(env).map(([k, v]) => `${k}=${q(v)}`).join(' ') + ' ' + q(join(root, 'bin', 'orca-ceo'))
@@ -359,7 +428,7 @@ export default function activate(orca) {
       const ocModel = typeof pending.model === 'string' && pending.model.includes('/') ? pending.model : ''
       if (ocModel && !isLocalModel(ocModel)) config.model = ocModel
       if (isLocalModel(pending.model) && pending.localUrl) {
-        config.provider = { ...(config.provider || {}), ...localProviderConfig(pending.localUrl, pending.model) }
+        config.provider = { ...(config.provider || {}), ...localProviderConfig(pending.localUrl, pending.model, pending.context, pending.output) }
         config.model = pending.model
         const key = await readLocalKey(baseEnv)
         if (key) env[LOCAL_KEY_ENV] = key
@@ -371,6 +440,19 @@ export default function activate(orca) {
       const command = /(^|\s)'?--standalone'?(\s|$)/.test(String(event.command || ''))
         ? event.command : `${event.command} '--standalone'`
       return next({ ...event, command, env })
+    }),
+    orca.panels.handle('crew.status', async () => crewStatus(await settings(orca), orcaCli, 12, (m) => orca.log(m))),
+    orca.panels.handle('crew.stop', async (input) => {
+      const d = String(input?.dispatch || '')
+      if (!/^ctx_[A-Za-z0-9]+$/.test(d)) throw Object.assign(new Error('bad dispatch id'), { code: 'invalid_params' })
+      await orcaCli(['orchestration', 'worker-stop', '--dispatch', d, '--json'], 15000)
+      return { ok: true }
+    }),
+    orca.panels.handle('crew.show', async (input) => {
+      const t = String(input?.terminal || '')
+      if (!/^term_[A-Za-z0-9-]+$/.test(t)) throw Object.assign(new Error('bad terminal handle'), { code: 'invalid_params' })
+      await orcaCli(['terminal', 'switch', '--terminal', t, '--json'])
+      return { ok: true }
     }),
     orca.commands.register('crew.launchCeo', () => launchCeo(orca)),
     ...Object.entries(PRESETS).map(([id, preset]) => orca.commands.register(id, () => launchCeo(orca, preset))),
