@@ -118,6 +118,49 @@ const launch = async (id, settings = {}) => {
   check("launchCeo: unprefixed OpenCode ids are dropped for Claude agents",
     c.includes("CEO_AGENT='claude'") && c.includes("CEO_MODEL=''") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL=''"), c)
 }
+// --- AI choices (Gemini, ChatGPT, Grok... through OpenCode Go) ---
+{
+  const c = await launch("crew.claudeGemini")
+  check("preset Claude → Gemini: Claude CEO, OpenCode workers on gemini-4-argon",
+    c.includes("CEO_AGENT='claude'") && c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='opencode-go/gemini-4-argon'"), c)
+  check("preset Claude → Gemini: terminal titled with the AI names", calls.find((x) => x.method === "terminal.create")?.params.title === "CEO Claude → Gemini")
+}
+{
+  const c = await launch("crew.chatgptClaude", { workerModel: "haiku" })
+  check("preset ChatGPT → Claude: OpenCode CEO on gpt-6-luna, Claude workers keep their model",
+    c.includes("CEO_AGENT='opencode'") && c.includes("CEO_MODEL='opencode-go/gpt-6-luna'") && c.includes("CREW_AGENT='claude'") && c.includes("CREW_MODEL='haiku'"), c)
+}
+{
+  const c = await launch("crew.geminiDeepseek")
+  check("preset Gemini → DeepSeek", c.includes("CEO_MODEL='opencode-go/gemini-4-argon'") && c.includes("CREW_MODEL='opencode-go/deepseek-v4.1-flash'"), c)
+}
+{
+  const c = await launch("crew.claudeGrok")
+  check("preset Claude → Grok", c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='opencode-go/grok-4.7'"), c)
+}
+{
+  const c = await launch("crew.launchCeo", { ceoAi: "grok", crewAi: "chatgpt", ceoAgent: "claude", crewAgent: "claude" })
+  check("settings ceoAi/crewAi override the agent settings",
+    c.includes("CEO_AGENT='opencode'") && c.includes("CEO_MODEL='opencode-go/grok-4.7'") && c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='opencode-go/gpt-5.6-luna'"), c)
+}
+{
+  const c = await launch("crew.launchCeo", { ceoAi: "nope", ceoAgent: "claude", crewAgent: "opencode", workerModel: "gemini-4-argon" })
+  check("unknown ceoAi is ignored; bare gemini id gets the opencode-go/ prefix",
+    c.includes("CEO_AGENT='claude'") && c.includes("CREW_MODEL='opencode-go/gemini-4-argon'"), c)
+}
+{
+  const c = await launch("crew.launchCeo", { ceoAi: "claude", crewAi: "local", localUrl: "http://10.0.0.5:8000/v1", localModel: "qwen3.8" })
+  check("local server workers: crew-local model and the server address passed to the CEO terminal",
+    c.includes("CREW_AGENT='opencode'") && c.includes("CREW_MODEL='crew-local/qwen3.8'") && c.includes("CREW_LOCAL_URL='http://10.0.0.5:8000/v1'") && c.includes("CREW_LOCAL_MODEL='qwen3.8'"), c)
+  check("local server: terminal title names it", calls.find((x) => x.method === "terminal.create")?.params.title === "CEO Claude → Local server")
+}
+{
+  let err = ""
+  settingsValue = { crewAi: "local", localModel: "qwen3.8" }; calls.length = 0
+  try { await commands["crew.launchCeo"]() } catch (e) { err = String(e.message) }
+  settingsValue = {}
+  check("local server without an address: clear error, no terminal", /localUrl/.test(err) && !calls.some((x) => x.method === "terminal.create"), err)
+}
 {
   const c = await launch("crew.launchWorker")
   check("launchWorker: standalone OpenCode with model and worker agent as inline config",
@@ -512,6 +555,33 @@ const mark = (name, data, ageMs = 0) => {
   fresh.deactivate()
   fs.rmSync(pending, { recursive: true, force: true })
 }
+// --- local server worker launch ---
+{
+  fs.rmSync(pending, { recursive: true, force: true })
+  mark("local.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build", model: "crew-local/qwen3.8", localUrl: "http://10.0.0.5:8000/v1" })
+  const r = await run({ ...ev("opencode"), env: { A: "1", CREW_LOCAL_API_KEY: "test-key" } })
+  const cfg = JSON.parse(r.passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  const prov = cfg.provider?.["crew-local"]
+  check("hook: local worker gets the crew-local provider, its model and build",
+    cfg.default_agent === "build" && cfg.model === "crew-local/qwen3.8" && prov?.npm === "@ai-sdk/openai-compatible" &&
+    prov.options?.baseURL === "http://10.0.0.5:8000/v1" && prov.models?.["qwen3.8"], JSON.stringify(cfg))
+  check("hook: the API key is referenced, never written into the config", prov?.options?.apiKey === "{env:CREW_LOCAL_API_KEY}" && !JSON.stringify(cfg).includes("test-key"))
+  check("hook: the launch keeps the key in its environment", r.passed?.env?.CREW_LOCAL_API_KEY === "test-key")
+  check("hook: --standalone kept once when Orca already passes it", (r.passed?.command.match(/--standalone/g) || []).length === 1, r.passed?.command)
+  mark("bare.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build", model: "crew-local/qwen3.8", localUrl: "http://10.0.0.5:8000/v1" })
+  const rb = await run({ ...ev("opencode"), command: "opencode", env: { A: "1", CREW_LOCAL_API_KEY: "test-key" } })
+  check("hook: --standalone added when Orca launches bare opencode (no --model)", rb.passed?.command === "opencode '--standalone'", rb.passed?.command)
+  mark("gem.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build", model: "opencode-go/gemini-4-argon" })
+  const rg = await run(ev("opencode"))
+  const cfgg = JSON.parse(rg.passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: the marker's OpenCode Go model goes into the launch config (Orca does not pass --model)",
+    cfgg.model === "opencode-go/gemini-4-argon" && cfgg.default_agent === "build" && !cfgg.provider, JSON.stringify(cfgg))
+  mark("plain.json", { kind: "opencode", worktree: `id:${ws.id}`, agent: "build" })
+  const r2 = await run(ev("opencode"))
+  const cfg2 = JSON.parse(r2.passed?.env?.OPENCODE_CONFIG_CONTENT ?? "{}")
+  check("hook: OpenCode Go workers get no local provider", !cfg2.provider && !cfg2.model && !("CREW_LOCAL_API_KEY" in (r2.passed?.env ?? {})), JSON.stringify(cfg2))
+  fs.rmSync(pending, { recursive: true, force: true })
+}
 deactivate()
 check("worker: deactivate disposes everything", Object.keys(commands).length === 0 && Object.keys(hooks).length === 0)
 
@@ -531,6 +601,7 @@ printf '%s' "\${CREW_WORKTREE:-}" > "${log}.worktree"
 fs.writeFileSync(path.join(fakeBin, "opencode"), `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "${log}.opencode"
 printf '%s' "$OPENCODE_CONFIG_CONTENT" > "${log}.occfg"
+printf '%s' "\${CREW_LOCAL_API_KEY:-}" > "${log}.key"
 `, { mode: 0o755 })
 const env = { ...process.env, HOME: home, PATH: `${fakeBin}:${process.env.PATH}`, ORCA_WORKSPACE_ID: "ws-1", ORCA_WORKTREE_ID: "wt-legacy" }
 delete env.XDG_CACHE_HOME
@@ -648,7 +719,7 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-ceo (OpenCode CEO): crew-ceo may run commands", a.permission?.bash === "allow")
   check("orca-ceo (OpenCode CEO): Claude model replaced by deepseek-v4-pro", a.model === "opencode-go/deepseek-v4-pro")
   check("orca-ceo (OpenCode CEO): neutral prompt naming Claude Code workers",
-    a.prompt?.includes("You are the CEO (OpenCode, model opencode-go/deepseek-v4-pro)") &&
+    a.prompt?.includes("You are the CEO (DeepSeek through OpenCode, model opencode-go/deepseek-v4-pro)") &&
     a.prompt.includes("**Claude Code**") && a.prompt.includes("orca-crew") &&
     !a.prompt.includes("--agent") && !a.prompt.includes("--retry-of") && !a.prompt.includes("{{"), a.prompt?.slice(0, 500))
 }
@@ -692,6 +763,44 @@ const sh = (cmd, args, input) => spawnSync(path.join(DIR, "bin", cmd), args, { e
   check("orca-ceo: CEO prompt delegates starts and retries only through orca-crew",
     p.stdout.includes("orca-crew") && /corrected brief/.test(p.stdout) && /new\s+title/.test(p.stdout) &&
     !p.stdout.includes("Raw equivalent") && !p.stdout.includes("--retry-of") && !p.stdout.includes("worker-start"), p.stdout)
+}
+
+// --- orca-crew / orca-ceo: Gemini ids and the local server ---
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "opencode", CREW_MODEL: "gemini-4-argon" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  check("orca-crew: bare gemini id normalized to opencode-go/gemini-4-argon", r.status === 0 && args[args.indexOf("--model") + 1] === "opencode-go/gemini-4-argon", args.join(" "))
+  check("orca-crew: the OpenCode model also travels in the marker", JSON.parse(fs.readFileSync(`${log}.marker`, "utf8")).model === "opencode-go/gemini-4-argon")
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "opencode", CREW_MODEL: "crew-local/qwen3.8", CREW_LOCAL_URL: "http://10.0.0.5:8000/v1" }, encoding: "utf8" })
+  const args = fs.readFileSync(log, "utf8").split("\n")
+  const marker = JSON.parse(fs.readFileSync(`${log}.marker`, "utf8"))
+  check("orca-crew: local model goes in the marker, not --model", r.status === 0 && !args.includes("--model") &&
+    marker.model === "crew-local/qwen3.8" && marker.localUrl === "http://10.0.0.5:8000/v1" && marker.kind === "opencode", JSON.stringify(marker) + " " + args.join(" "))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-crew"), ["T", "b"], { env: { ...env, CREW_AGENT: "opencode", CREW_MODEL: "crew-local/qwen3.8", CREW_LOCAL_URL: "" }, encoding: "utf8" })
+  check("orca-crew: local model without CREW_LOCAL_URL exits 2", r.status === 2 && /CREW_LOCAL_URL/.test(r.stderr), r.stderr)
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "crew-local/qwen3.8", CREW_LOCAL_URL: "http://10.0.0.5:8000/v1", CREW_LOCAL_API_KEY: "test-key", CREW_AGENT: "claude" }, encoding: "utf8" })
+  const cfg = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8") || "{}")
+  const prov = cfg.provider?.["crew-local"]
+  check("orca-ceo: local server CEO gets the crew-local provider and model",
+    r.status === 0 && cfg.agent?.["crew-ceo"]?.model === "crew-local/qwen3.8" && prov?.options?.baseURL === "http://10.0.0.5:8000/v1" && prov.models?.["qwen3.8"], r.stderr + JSON.stringify(cfg).slice(0, 300))
+  check("orca-ceo: key passed by environment only", prov?.options?.apiKey === "{env:CREW_LOCAL_API_KEY}" && !JSON.stringify(cfg).includes("test-key") && fs.readFileSync(`${log}.key`, "utf8") === "test-key")
+  check("orca-ceo: CEO prompt names the local server", /Local server through OpenCode/.test(cfg.agent?.["crew-ceo"]?.prompt ?? ""))
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "crew-local/qwen3.8", CREW_LOCAL_URL: "" }, encoding: "utf8" })
+  check("orca-ceo: local server CEO without CREW_LOCAL_URL exits 2", r.status === 2, r.stderr)
+}
+{
+  const r = spawnSync(path.join(DIR, "bin", "orca-ceo"), [], { env: { ...env, CEO_AGENT: "opencode", CEO_MODEL: "gpt-6-luna", CREW_AGENT: "claude" }, encoding: "utf8" })
+  const cfg = JSON.parse(fs.readFileSync(`${log}.occfg`, "utf8") || "{}")
+  check("orca-ceo: ChatGPT CEO (bare gpt id) through OpenCode Go", r.status === 0 && cfg.agent?.["crew-ceo"]?.model === "opencode-go/gpt-6-luna" &&
+    /ChatGPT through OpenCode/.test(cfg.agent["crew-ceo"].prompt) && !cfg.provider, JSON.stringify(cfg).slice(0, 300))
 }
 
 fs.rmSync(tmp, { recursive: true, force: true })

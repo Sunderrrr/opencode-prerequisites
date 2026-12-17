@@ -5,7 +5,8 @@
 # Variables:
 #   CEO_AGENT   claude (default) | opencode
 #   CEO_MODEL   CEO model: Claude (opus, sonnet...) or OpenCode Go (opencode-go/... or bare
-#               deepseek*, kimi*, glm*, qwen* -> opencode-go/<id>);
+#               deepseek*, kimi*, glm*, qwen*, gemini*, gpt*, grok*, minimax*, mimo*
+#               -> opencode-go/<id>);
 #               empty = Claude Code default, or opencode-go/deepseek-v4-pro for OpenCode
 #   CREW_AGENT  opencode (default) | claude: the workers' agent
 #   CREW_MODEL  worker model; same id forms as CEO_MODEL; empty = opencode-go/deepseek-v4.1-flash
@@ -26,14 +27,14 @@ is_oc_model() {
   local m=${1:-}
   [[ -n $m ]] || return 1
   [[ $m == */* ]] && return 0
-  case $m in deepseek*|kimi*|glm*|qwen*) return 0 ;; esac
+  case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) return 0 ;; esac
   return 1
 }
 
 normalize_oc_model() {
   local m=${1:-}
   if [[ -n $m && $m != */* ]]; then
-    case $m in deepseek*|kimi*|glm*|qwen*) m=opencode-go/$m ;; esac
+    case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) m=opencode-go/$m ;; esac
   fi
   printf '%s' "$m"
 }
@@ -64,13 +65,23 @@ if [[ -z $CREW_WORKTREE || $CREW_WORKTREE == current ]]; then
   fi
 fi
 export CREW_WORKTREE
+
+# Human name of the AI behind an OpenCode Go model id, for the CEO prompt.
+ai_name() {
+  [[ $1 == crew-local/* ]] && { echo "Local server"; return; }
+  case ${1##*/} in
+    deepseek*) echo DeepSeek ;; gemini*) echo Gemini ;; gpt*) echo ChatGPT ;; grok*) echo Grok ;;
+    kimi*) echo Kimi ;; glm*) echo GLM ;; qwen*) echo Qwen ;; minimax*) echo MiniMax ;; mimo*) echo MiMo ;;
+    claude*) echo Claude ;; *) echo "${1##*/}" ;;
+  esac
+}
 export PATH="$dir/bin:$PATH"
 
 if [[ $CEO_AGENT == claude ]]; then ceo_desc="Claude Code${CEO_MODEL:+, model $CEO_MODEL}"
-else ceo_desc="OpenCode, model $CEO_MODEL"; fi
+else ceo_desc="$(ai_name "$CEO_MODEL") through OpenCode, model $CEO_MODEL"; fi
 if [[ $CREW_AGENT == opencode* ]]; then
   crew_bin=opencode
-  crew_desc="OpenCode (executing agent $CREW_WORKER_AGENT, opencode-prerequisites kit) on the $CREW_MODEL model"
+  crew_desc="$(ai_name "$CREW_MODEL") through OpenCode (executing agent $CREW_WORKER_AGENT, opencode-prerequisites kit) on the $CREW_MODEL model"
   # shellcheck disable=SC2016  # literal Markdown backticks
   crew_notes='- Name the kit role to play at the top of the brief when it helps: `rust`, `backend`, `frontend`,
   `qa`, `debugger`, `docs`, `researcher`, `web-researcher`, `security`, `review`, `shell`, `python`,
@@ -104,8 +115,25 @@ fi
 # agent has bash: deny and could not run orca-crew).
 # --standalone: private server; otherwise OPENCODE_CONFIG_CONTENT and the terminal env are ignored.
 command -v node >/dev/null || { echo "node not found on PATH" >&2; exit 4; }
+# Local OpenAI-compatible server as CEO (CEO_MODEL=crew-local/<id>): provider "crew-local" from
+# CREW_LOCAL_URL, key from CREW_LOCAL_API_KEY or the kit's secret store (oc-secrets).
+if [[ $CEO_MODEL == crew-local/* ]]; then
+  [[ -n ${CREW_LOCAL_URL:-} ]] || { echo "CREW_LOCAL_URL is not set (local server address)" >&2; exit 2; }
+  if [[ -z ${CREW_LOCAL_API_KEY:-} ]] && command -v oc-secrets >/dev/null; then
+    CREW_LOCAL_API_KEY=$(oc-secrets get CREW_LOCAL_API_KEY 2>/dev/null || true)
+  fi
+  export CREW_LOCAL_API_KEY
+fi
 OPENCODE_CONFIG_CONTENT=$(CREW_PROMPT=$prompt node -e '
+  const m = process.env.CEO_MODEL || ""
+  const local = m.startsWith("crew-local/") ? { "crew-local": {
+    npm: "@ai-sdk/openai-compatible",
+    name: "CEO Crew local server",
+    options: { baseURL: process.env.CREW_LOCAL_URL, apiKey: "{env:CREW_LOCAL_API_KEY}" },
+    models: { [m.slice("crew-local/".length)]: { name: m.slice("crew-local/".length) } }
+  } } : null
   process.stdout.write(JSON.stringify({
+    ...(local ? { provider: local } : {}),
     default_agent: "crew-ceo",
     agent: { "crew-ceo": {
       mode: "primary",

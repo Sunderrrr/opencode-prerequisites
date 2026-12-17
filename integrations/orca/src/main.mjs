@@ -1,10 +1,11 @@
-// CEO Crew: opens an Orca terminal that starts the CEO (Claude Code or OpenCode, bin/orca-ceo).
-// The CEO then delegates to workers (OpenCode or Claude Code) through `orca-crew`
+// CEO Crew: opens an Orca terminal that starts the CEO (Claude Code, or OpenCode on DeepSeek,
+// Gemini, ChatGPT, Grok... through OpenCode Go; bin/orca-ceo). The CEO then delegates to workers through `orca-crew`
 // (`orca orchestration worker-start`).
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { readdir, readFile, stat, unlink } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
@@ -12,8 +13,9 @@ const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 const DEFAULT_OC_CEO = 'opencode-go/deepseek-v4-pro'
 const DEFAULT_OC_WORKER = 'opencode-go/deepseek-v4.1-flash'
 // OpenCode Go models are provider/model; Claude models (opus, sonnet, claude-opus-5-5...)
-// have no "/". Bare DeepSeek/Kimi/GLM/Qwen ids are OpenCode Go too and get the provider prefix.
-const OC_FAMILY = /^(?:deepseek|kimi|glm|qwen)/i
+// have no "/". Bare DeepSeek/Kimi/GLM/Qwen/Gemini/GPT/Grok/MiniMax/MiMo ids are OpenCode Go too
+// and get the provider prefix.
+const OC_FAMILY = /^(?:deepseek|kimi|glm|qwen|gemini|gpt|grok|minimax|mimo)/i
 const isOcModel = (m) => {
   const v = String(m || '').trim()
   return v.includes('/') || OC_FAMILY.test(v)
@@ -22,6 +24,60 @@ const normalizeOcModel = (m) => {
   const v = String(m || '').trim()
   if (!v || v.includes('/') || !OC_FAMILY.test(v)) return v
   return `opencode-go/${v}`
+}
+// AI choices (settings `ceoAi` / `crewAi`, presets): Claude runs as Claude Code; every other AI
+// runs as OpenCode on its OpenCode Go model. CEOs get the larger model, workers the cheaper one.
+const AIS = {
+  claude: { name: 'Claude', agent: 'claude' },
+  deepseek: { name: 'DeepSeek', agent: 'opencode', ceo: 'opencode-go/deepseek-v4-pro', worker: 'opencode-go/deepseek-v4.1-flash' },
+  gemini: { name: 'Gemini', agent: 'opencode', ceo: 'opencode-go/gemini-4-argon', worker: 'opencode-go/gemini-4-argon' },
+  chatgpt: { name: 'ChatGPT', agent: 'opencode', ceo: 'opencode-go/gpt-6-luna', worker: 'opencode-go/gpt-5.6-luna' },
+  grok: { name: 'Grok', agent: 'opencode', ceo: 'opencode-go/grok-4.7', worker: 'opencode-go/grok-4.7' },
+  kimi: { name: 'Kimi', agent: 'opencode', ceo: 'opencode-go/kimi-k3.1-pro', worker: 'opencode-go/kimi-k3' },
+  glm: { name: 'GLM', agent: 'opencode', ceo: 'opencode-go/glm-5.4', worker: 'opencode-go/glm-5.3-flash' },
+  qwen: { name: 'Qwen', agent: 'opencode', ceo: 'opencode-go/qwen4-max', worker: 'opencode-go/qwen3.8-flash' },
+  // Your own OpenAI-compatible server (settings localUrl / localModel), as OpenCode provider crew-local.
+  local: { name: 'Local server', agent: 'opencode', local: true }
+}
+
+// Local OpenAI-compatible server (vLLM, llama.cpp, Ollama, LM Studio...): OpenCode provider
+// "crew-local", model crew-local/<localModel>. The API key never lives in a config file: it is
+// read from the environment or from the kit's secret store (`oc-secrets set CREW_LOCAL_API_KEY`)
+// and OpenCode reads it as {env:CREW_LOCAL_API_KEY}.
+const LOCAL_PROVIDER = 'crew-local'
+const LOCAL_KEY_ENV = 'CREW_LOCAL_API_KEY'
+const isLocalModel = (m) => String(m || '').startsWith(LOCAL_PROVIDER + '/')
+function localProviderConfig(url, model) {
+  const id = String(model || '').replace(LOCAL_PROVIDER + '/', '')
+  return {
+    [LOCAL_PROVIDER]: {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'CEO Crew local server',
+      options: { baseURL: url, apiKey: `{env:${LOCAL_KEY_ENV}}` },
+      models: { [id]: { name: id } }
+    }
+  }
+}
+// Reads the key for one launch; empty when unset (servers without a key still work).
+function readLocalKey(env) {
+  if (env?.[LOCAL_KEY_ENV] || process.env[LOCAL_KEY_ENV]) return Promise.resolve(env?.[LOCAL_KEY_ENV] || process.env[LOCAL_KEY_ENV])
+  // One short attempt: the whole hook must answer within Orca's 2 s budget.
+  const local = join(homedir(), '.local', 'bin', 'oc-secrets')
+  return stat(local).then(() => local, () => 'oc-secrets').then((bin) => new Promise((done) => {
+    execFile(bin, ['get', LOCAL_KEY_ENV], { timeout: 1200 }, (err, out) => done(err ? '' : String(out).trim()))
+  }))
+}
+const AI_BY_PREFIX = [
+  [/^deepseek/i, 'DeepSeek'], [/^gemini/i, 'Gemini'], [/^gpt/i, 'ChatGPT'], [/^grok/i, 'Grok'],
+  [/^kimi/i, 'Kimi'], [/^glm/i, 'GLM'], [/^qwen/i, 'Qwen'], [/^minimax/i, 'MiniMax'], [/^mimo/i, 'MiMo'],
+  [/^claude/i, 'Claude']
+]
+// Display name of the AI behind an agent and its model ("Gemini", "Claude", "OpenCode"...).
+const aiName = (agent, model) => {
+  if (agent !== 'opencode') return 'Claude'
+  if (isLocalModel(model)) return 'Local server'
+  const id = String(model || '').split('/').pop()
+  return AI_BY_PREFIX.find(([re]) => re.test(id))?.[1] ?? 'OpenCode'
 }
 const agentName = (a) => (a === 'opencode' ? 'OpenCode' : 'Claude')
 
@@ -164,12 +220,16 @@ async function settings(orca) {
   }
   const s = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   return {
+    ceoAi: typeof s.ceoAi === 'string' && AIS[s.ceoAi] ? s.ceoAi : '',
+    crewAi: typeof s.crewAi === 'string' && AIS[s.crewAi] ? s.crewAi : '',
     ceoAgent: s.ceoAgent === 'opencode' ? 'opencode' : 'claude',
     crewAgent: s.crewAgent === 'claude' ? 'claude' : 'opencode',
     workerModel: s.workerModel ?? DEFAULT_OC_WORKER,
     ceoModel: s.ceoModel || '',
     maxWorkers: Number(s.maxWorkers) || 3,
-    workerAgent: typeof s.workerAgent === 'string' && s.workerAgent.trim() ? s.workerAgent.trim() : 'build'
+    workerAgent: typeof s.workerAgent === 'string' && s.workerAgent.trim() ? s.workerAgent.trim() : 'build',
+    localUrl: typeof s.localUrl === 'string' ? s.localUrl.trim() : '',
+    localModel: typeof s.localModel === 'string' ? s.localModel.trim() : ''
   }
 }
 
@@ -191,9 +251,24 @@ function mergeOpenCodeConfig(raw, agent) {
   return { ...cfg, default_agent: agent }
 }
 
+// An AI choice (setting or preset) overrides the agent and, for OpenCode AIs, the model. The
+// configured Claude model is kept for Claude, since Claude has no single default here.
+function applyAi(s) {
+  const out = { ...s }
+  const local = `${LOCAL_PROVIDER}/${s.localModel || 'default'}`
+  const ceo = AIS[s.ceoAi]
+  if (ceo) { out.ceoAgent = ceo.agent; if (ceo.local) out.ceoModel = local; else if (ceo.ceo) out.ceoModel = ceo.ceo }
+  const crew = AIS[s.crewAi]
+  if (crew) { out.crewAgent = crew.agent; if (crew.local) out.workerModel = local; else if (crew.worker) out.workerModel = crew.worker }
+  if ((ceo?.local || crew?.local) && !s.localUrl) {
+    throw new Error('Local server: set its address in Settings > Plugins > CEO Crew (localUrl, e.g. http://192.168.1.20:8000/v1).')
+  }
+  return out
+}
+
 async function launchCeo(orca, override = {}) {
   const ws = await focusedWorkspace(orca)
-  const s = { ...(await settings(orca)), ...override }
+  const s = applyAi({ ...(await settings(orca)), ...override })
   const ceoModel = pickModel(s.ceoAgent, s.ceoModel, DEFAULT_OC_CEO)
   const workerModel = pickModel(s.crewAgent, s.workerModel, DEFAULT_OC_WORKER)
   const env = {
@@ -203,27 +278,38 @@ async function launchCeo(orca, override = {}) {
     CREW_AGENT: s.crewAgent,
     CREW_MODEL: workerModel,
     CREW_WORKER_AGENT: s.workerAgent,
-    CREW_MAX: s.maxWorkers
+    CREW_MAX: s.maxWorkers,
+    CREW_LOCAL_URL: s.localUrl,
+    CREW_LOCAL_MODEL: s.localModel
   }
   const command =
     Object.entries(env).map(([k, v]) => `${k}=${q(v)}`).join(' ') + ' ' + q(join(root, 'bin', 'orca-ceo'))
-  const label = `${agentName(s.ceoAgent)} → ${agentName(s.crewAgent)}`
+  const ceoAiName = aiName(s.ceoAgent, ceoModel)
+  const crewAiName = aiName(s.crewAgent, workerModel)
+  const label = `${ceoAiName} → ${crewAiName}`
   const { terminalId } = await orca.host.call('terminal.create', {
     workspaceId: ws.id,
     title: `CEO ${label}`,
     command
   })
-  const crewDesc = `${agentName(s.crewAgent)}${workerModel ? ' ' + workerModel : ''}`
+  const crewDesc = `${crewAiName} (${agentName(s.crewAgent)}${workerModel ? ', ' + workerModel : ''})`
   orca.log(`CEO ${label} started in ${ws.name} (${terminalId}), CEO ${ceoModel || 'default'}, workers ${crewDesc}`)
-  return `CEO ${agentName(s.ceoAgent)}${ceoModel ? ' (' + ceoModel + ')' : ''} started in "${ws.name}". Workers: ${crewDesc}`
+  return `CEO ${ceoAiName}${ceoModel ? ' (' + ceoModel + ')' : ''} started in "${ws.name}". Workers: ${crewDesc}`
 }
 
-// The four ready-made combinations. Configured models are kept when they fit.
+// Ready-made combinations. The first four keep the configured models when they fit; the AI
+// presets pick each AI's OpenCode Go model (and keep the configured Claude model for Claude).
 const PRESETS = {
   'crew.claudeDeepseek': { ceoAgent: 'claude', crewAgent: 'opencode' },
   'crew.deepseekClaude': { ceoAgent: 'opencode', crewAgent: 'claude' },
   'crew.claudeClaude': { ceoAgent: 'claude', crewAgent: 'claude' },
-  'crew.deepseekDeepseek': { ceoAgent: 'opencode', crewAgent: 'opencode' }
+  'crew.deepseekDeepseek': { ceoAgent: 'opencode', crewAgent: 'opencode' },
+  'crew.claudeGemini': { ceoAi: 'claude', crewAi: 'gemini' },
+  'crew.claudeChatgpt': { ceoAi: 'claude', crewAi: 'chatgpt' },
+  'crew.claudeGrok': { ceoAi: 'claude', crewAi: 'grok' },
+  'crew.geminiClaude': { ceoAi: 'gemini', crewAi: 'claude' },
+  'crew.chatgptClaude': { ceoAi: 'chatgpt', crewAi: 'claude' },
+  'crew.geminiDeepseek': { ceoAi: 'gemini', crewAi: 'deepseek' }
 }
 
 export default function activate(orca) {
@@ -265,11 +351,26 @@ export default function activate(orca) {
       // existing user config instead of overwriting it; invalid JSON/arrays fall back safely.
       const baseEnv = event.env || {}
       const config = mergeOpenCodeConfig(baseEnv.OPENCODE_CONFIG_CONTENT, agent)
-      orca.log(`OpenCode worker: agent=${agent} (${workspaceId}) cmd=${event.command}`)
-      return next({
-        ...event,
-        env: { ...baseEnv, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
-      })
+      const env = { ...baseEnv }
+      // Local server worker: orca-crew did not pass --model (Orca cannot verify a provider that
+      // only exists in this launch's config), so the provider, the model and the key go here.
+      // Orca does not pass worker-start --model to OpenCode, so the marker's model goes into the
+      // launch config; without it the worker runs on the kit's default model.
+      const ocModel = typeof pending.model === 'string' && pending.model.includes('/') ? pending.model : ''
+      if (ocModel && !isLocalModel(ocModel)) config.model = ocModel
+      if (isLocalModel(pending.model) && pending.localUrl) {
+        config.provider = { ...(config.provider || {}), ...localProviderConfig(pending.localUrl, pending.model) }
+        config.model = pending.model
+        const key = await readLocalKey(baseEnv)
+        if (key) env[LOCAL_KEY_ENV] = key
+      }
+      env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config)
+      orca.log(`OpenCode worker: agent=${agent}${config.model ? ', model ' + config.model : ''} (${workspaceId}) cmd=${event.command}`)
+      // Orca adds --standalone only when it passes --model itself. Without it (local-server
+      // worker: no --model) OpenCode attaches to the background service and ignores this env.
+      const command = /(^|\s)'?--standalone'?(\s|$)/.test(String(event.command || ''))
+        ? event.command : `${event.command} '--standalone'`
+      return next({ ...event, command, env })
     }),
     orca.commands.register('crew.launchCeo', () => launchCeo(orca)),
     ...Object.entries(PRESETS).map(([id, preset]) => orca.commands.register(id, () => launchCeo(orca, preset))),

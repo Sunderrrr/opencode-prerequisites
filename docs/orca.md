@@ -88,6 +88,51 @@ Known limit: with `opencode --standalone --prompt "..."` the TUI can submit the 
 the inline `default_agent` is loaded, and that first session then runs as `build`. Started
 without `--prompt` (as the plugin does), it opens on `crew-ceo`.
 
+## Other AIs: Gemini, ChatGPT, Grok, Kimi, GLM, Qwen
+
+Every AI other than Claude runs as OpenCode on its OpenCode Go model, so the OpenCode Go
+subscription is the only account needed. Pick them with the **CEO AI** (`ceoAi`) and **Worker AI**
+(`crewAi`) settings, which override the agent settings, or with the palette commands
+"Claude → Gemini", "Claude → ChatGPT", "Claude → Grok", "Gemini → Claude", "ChatGPT → Claude" and
+"Gemini → DeepSeek".
+
+| AI | CEO model | Worker model |
+|---|---|---|
+| DeepSeek | `opencode-go/deepseek-v4-pro` | `opencode-go/deepseek-v4.1-flash` |
+| Gemini | `opencode-go/gemini-4-argon` | `opencode-go/gemini-4-argon` |
+| ChatGPT | `opencode-go/gpt-6-luna` | `opencode-go/gpt-5.6-luna` |
+| Grok | `opencode-go/grok-4.7` | `opencode-go/grok-4.7` |
+| Kimi | `opencode-go/kimi-k3.1-pro` | `opencode-go/kimi-k3` |
+| GLM | `opencode-go/glm-5.4` | `opencode-go/glm-5.3-flash` |
+| Qwen | `opencode-go/qwen4-max` | `opencode-go/qwen3.8-flash` |
+
+Bare ids starting with `deepseek`, `kimi`, `glm`, `qwen`, `gemini`, `gpt`, `grok`, `minimax` or
+`mimo` get the `opencode-go/` prefix in `ceoModel`, `workerModel`, `CEO_MODEL` and `CREW_MODEL`.
+The native Codex and Antigravity CLIs are not used: OpenCode Go already reaches these models.
+
+## Your own server (local Qwen, vLLM, llama.cpp, Ollama...)
+
+Any OpenAI-compatible server can lead or work: choose **Local server** in `ceoAi` or `crewAi` and
+set `localUrl` (with `/v1`, for example `http://192.168.1.20:8000/v1`) and `localModel` (the id
+the server lists in `GET /v1/models`, for example `qwen3.8`). It becomes the OpenCode provider
+`crew-local` (`@ai-sdk/openai-compatible`), model `crew-local/<localModel>`.
+
+The API key never goes into a config file. Store it once with the kit's secret store:
+
+```bash
+oc-secrets set CREW_LOCAL_API_KEY
+```
+
+The OpenCode config only references it (`"apiKey": "{env:CREW_LOCAL_API_KEY}"`).
+`orca-ceo` reads it for a local CEO; for a local worker, the launch hook reads it
+(`CREW_LOCAL_API_KEY` from the launch environment, else `oc-secrets get`, one 1.2 s attempt) and
+adds it to that launch's environment only. A server without a key works with the key unset.
+`orca-crew` does not pass `--model` for a local model, because Orca cannot verify a provider that
+only exists in the launch config: the model and the address travel in the launch marker.
+
+The server must be reachable from this machine (same network, VPN or tunnel) and must support
+tool calls for workers: a worker reports back with `orca orchestration` commands.
+
 ## Claude Code as workers
 
 `orca-crew` with `CREW_AGENT=claude` runs `worker-start --agent claude`, with `--model` only when
@@ -117,6 +162,10 @@ The plugin never answers the warning itself. Claude sessions you start yourself 
 
 ## Why the launch hook
 
+Orca does not hand `worker-start --model` to OpenCode: the worker gets only Orca's own config and
+runs on the kit's default model. `orca-crew` therefore also writes the model into the launch
+marker, and the hook sets it as `model` in the launch's `OPENCODE_CONFIG_CONTENT`.
+
 The kit's default primary agent is `ceo`, which has `bash: deny`. A worker started as `ceo`
 cannot run commands, so it cannot send `worker_done` and Orca reports "Worker stopped without
 reporting". `orca-crew` drops a marker in `${XDG_CACHE_HOME:-~/.cache}/ceo-crew/pending/` right
@@ -145,7 +194,7 @@ reach the wrong mailbox.
 
 - `node scripts/test-orca.mjs`: manifest, worker commands (generic and the four combinations),
   hook (workspace binding, config merge, settings and consent failures, XDG cache) with a fake
-  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (103 checks, no Orca
+  host, `orca-crew` and `orca-ceo` with fake `orca`, `claude` and `opencode` (133 checks, no Orca
   needed).
 - Checked by hand on Orca 1.4.258 / OpenCode 2.2.7 (Linux), brief "run `uname -r`, change no file":
   - Claude → DeepSeek: a Claude Code CEO (haiku, `-p`) started the worker with `orca-crew`, the

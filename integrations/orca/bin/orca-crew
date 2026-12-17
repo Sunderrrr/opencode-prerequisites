@@ -2,7 +2,7 @@
 # Hands one task to a worker (OpenCode or Claude Code) supervised by Orca.
 #   orca-crew "title" "full brief"        (or the brief on stdin: orca-crew "title" -)
 # Variables: CREW_AGENT (opencode | claude), CREW_MODEL (OpenCode Go or Claude model; unprefixed
-#   deepseek*/kimi*/glm*/qwen* -> opencode-go/<id>; empty = default), CREW_WORKER_AGENT
+#   deepseek*/kimi*/glm*/qwen*/gemini*/gpt*/grok*/minimax*/mimo* -> opencode-go/<id>; empty = default), CREW_WORKER_AGENT
 #   (executing OpenCode agent, build), CREW_WORKTREE (empty/current derives id:<workspace> from
 #   ORCA_WORKSPACE_ID or ORCA_WORKTREE_ID; an explicit value such as id:... is kept).
 # Prints Orca's JSON receipt (dispatch id, task id, terminal). Run it from an Orca terminal.
@@ -17,14 +17,14 @@ is_oc_model() {
   local m=${1:-}
   [[ -n $m ]] || return 1
   [[ $m == */* ]] && return 0
-  case $m in deepseek*|kimi*|glm*|qwen*) return 0 ;; esac
+  case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) return 0 ;; esac
   return 1
 }
 
 normalize_oc_model() {
   local m=${1:-}
   if [[ -n $m && $m != */* ]]; then
-    case $m in deepseek*|kimi*|glm*|qwen*) m=opencode-go/$m ;; esac
+    case $m in deepseek*|kimi*|glm*|qwen*|gemini*|gpt*|grok*|minimax*|mimo*) m=opencode-go/$m ;; esac
   fi
   printf '%s' "$m"
 }
@@ -53,7 +53,15 @@ trap 'rm -f "$tmp" ${marker:+"$marker"}' EXIT
 } > "$tmp"
 args=(orchestration worker-start --agent "$CREW_AGENT" --worktree "$CREW_WORKTREE"
       --task-title "$title" --spec-file "$tmp" --json)
-[[ -n $CREW_MODEL ]] && args+=(--model "$CREW_MODEL")
+# A local-server model (crew-local/<id>) only exists in the launch config the plugin's hook
+# writes: Orca could not verify it, so it goes in the marker instead of --model.
+local_model=
+if [[ $CREW_MODEL == crew-local/* ]]; then
+  local_model=$CREW_MODEL
+  [[ -n ${CREW_LOCAL_URL:-} ]] || { echo "orca-crew: CREW_LOCAL_URL is not set (local server address)" >&2; exit 2; }
+elif [[ -n $CREW_MODEL ]]; then
+  args+=(--model "$CREW_MODEL")
+fi
 # Marker read by the plugin's agent.launch.before hook: an executing agent for an OpenCode
 # worker, or the Claude Code Bypass Permissions consent check for a Claude worker. The worktree
 # is the workspace id marker (id:<workspaceId>) the hook requires.
@@ -61,7 +69,14 @@ pending=${XDG_CACHE_HOME:-$HOME/.cache}/ceo-crew/pending
 mkdir -p "$pending"
 marker="$pending/$(date +%s%N)-$$.json"
 if [[ $CREW_AGENT == opencode* ]]; then
-  printf '{"kind":"opencode","worktree":"%s","agent":"%s"}\n' "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" > "$marker"
+  if [[ -n $local_model ]]; then
+    printf '{"kind":"opencode","worktree":"%s","agent":"%s","model":"%s","localUrl":"%s"}\n' \
+      "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" "$local_model" "$CREW_LOCAL_URL" > "$marker"
+  else
+    # Orca does not hand --model to OpenCode (the worker would run on the kit's default model):
+    # the hook writes this model into the launch config.
+    printf '{"kind":"opencode","worktree":"%s","agent":"%s","model":"%s"}\n' "$CREW_WORKTREE" "${CREW_WORKER_AGENT:-build}" "$CREW_MODEL" > "$marker"
+  fi
 else
   printf '{"kind":"claude","worktree":"%s"}\n' "$CREW_WORKTREE" > "$marker"
 fi

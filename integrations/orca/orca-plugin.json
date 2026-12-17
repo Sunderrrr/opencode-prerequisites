@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "ceo-crew",
   "name": "CEO Crew",
-  "version": "0.2.1",
-  "description": "CEO and workers of your choice (Claude Code or OpenCode Go/DeepSeek), in every combination, through Orca orchestration.",
+  "version": "0.3.2",
+  "description": "Claude Code, DeepSeek, Gemini, ChatGPT, Grok... as CEO or workers, through Orca orchestration (non-Claude AIs run as OpenCode on OpenCode Go).",
   "engines": {
     "orca": ">=1.4.257"
   },
@@ -52,6 +52,36 @@
         "when": "workspace"
       },
       {
+        "id": "crew.claudeGemini",
+        "title": "CEO Crew: Claude → Gemini",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeChatgpt",
+        "title": "CEO Crew: Claude → ChatGPT",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.claudeGrok",
+        "title": "CEO Crew: Claude → Grok",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.geminiClaude",
+        "title": "CEO Crew: Gemini → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.chatgptClaude",
+        "title": "CEO Crew: ChatGPT → Claude",
+        "when": "workspace"
+      },
+      {
+        "id": "crew.geminiDeepseek",
+        "title": "CEO Crew: Gemini → DeepSeek",
+        "when": "workspace"
+      },
+      {
         "id": "crew.launchWorker",
         "title": "CEO Crew: open a standalone OpenCode worker",
         "when": "workspace"
@@ -74,6 +104,68 @@
       }
     ],
     "settings": [
+      {
+        "key": "ceoAi",
+        "title": "CEO AI",
+        "description": "Which AI leads. Claude runs as Claude Code; the others run as OpenCode on their OpenCode Go model (DeepSeek V4 Pro, Gemini 4 Argon, GPT-6 Luna, Grok 4.7, Kimi K3.1 Pro, GLM 5.4, Qwen 4 Max). Overrides the CEO agent and, for non-Claude AIs, the CEO model. \"Local server\" uses the localUrl and localModel settings.",
+        "type": "string",
+        "default": "",
+        "enum": [
+          "",
+          "claude",
+          "deepseek",
+          "gemini",
+          "chatgpt",
+          "grok",
+          "kimi",
+          "glm",
+          "qwen",
+          "local"
+        ],
+        "enumLabels": [
+          "(use agent and model settings)",
+          "Claude (Claude Code)",
+          "DeepSeek",
+          "Gemini",
+          "ChatGPT (GPT)",
+          "Grok",
+          "Kimi",
+          "GLM",
+          "Qwen",
+          "Local server (OpenAI-compatible)"
+        ]
+      },
+      {
+        "key": "crewAi",
+        "title": "Worker AI",
+        "description": "Which AI does the work. Claude runs as Claude Code; the others run as OpenCode on their OpenCode Go model (DeepSeek V4.1 Flash, Gemini 4 Argon, GPT-5.6 Luna, Grok 4.7, Kimi K3, GLM 5.3 Flash, Qwen 3.8 Flash). Overrides the worker agent and, for non-Claude AIs, the worker model. \"Local server\" uses the localUrl and localModel settings.",
+        "type": "string",
+        "default": "",
+        "enum": [
+          "",
+          "claude",
+          "deepseek",
+          "gemini",
+          "chatgpt",
+          "grok",
+          "kimi",
+          "glm",
+          "qwen",
+          "local"
+        ],
+        "enumLabels": [
+          "(use agent and model settings)",
+          "Claude (Claude Code)",
+          "DeepSeek",
+          "Gemini",
+          "ChatGPT (GPT)",
+          "Grok",
+          "Kimi",
+          "GLM",
+          "Qwen",
+          "Local server (OpenAI-compatible)"
+        ]
+      },
       {
         "key": "ceoAgent",
         "title": "CEO agent",
@@ -126,6 +218,22 @@
         "description": "Primary OpenCode agent the workers run as; it must be allowed to run commands. The kit's `ceo` is not.",
         "type": "string",
         "default": "build"
+      },
+      {
+        "key": "localUrl",
+        "title": "Local server address",
+        "description": "OpenAI-compatible endpoint of your own server (vLLM, llama.cpp, Ollama, LM Studio...), with /v1. Its API key is read from CREW_LOCAL_API_KEY or the kit's secret store: run `oc-secrets set CREW_LOCAL_API_KEY` once.",
+        "type": "string",
+        "default": "",
+        "placeholder": "http://192.168.1.20:8000/v1"
+      },
+      {
+        "key": "localModel",
+        "title": "Local server model",
+        "description": "Model id the server expects (as listed by GET /v1/models).",
+        "type": "string",
+        "default": "",
+        "placeholder": "qwen3.8"
       }
     ],
     "hooks": [
